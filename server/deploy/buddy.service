@@ -1,0 +1,18 @@
+[Unit]
+Description=Buddy assistant brain
+Wants=network-online.target tailscaled.service
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+# Runs as root on purpose: run_shell gets root, but only after you approve each command.
+User=root
+WorkingDirectory=/opt/buddy/server
+Environment=BUDDY_DATA_DIR=/var/lib/buddy
+ExecStartPre=/bin/sh -c 'until tailscale ip -4 >/dev/null 2>&1; do sleep 2; done'
+ExecStart=/usr/local/bin/uv run --frozen buddy-server --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
