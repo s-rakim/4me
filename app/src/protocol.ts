@@ -25,7 +25,6 @@ export type ServerMessage =
   | { type: 'APPROVAL_REQUIRED'; data: ApprovalCard }
   | { type: 'APPROVAL_RESOLVED'; approval_id: string; approved: boolean; by?: string; reason?: string }
   | DeviceActionMessage
-  | { type: 'ACTIVITY'; text: string }
   | { type: 'PONG' };
 
 export interface Telemetry {
@@ -38,12 +37,13 @@ export interface Telemetry {
   devices: number;
   google_connected: boolean;
   pending_approvals: number;
+  mcp_servers?: string[];
 }
 
 export interface ServerSettings {
   provider_model: string;
   web_search: boolean;
-  hitl_mandatory: boolean;
+  hitl_mandatory: true;
   approval_timeout_seconds: number;
   shell_timeout_seconds: number;
   gemini_key_set: boolean;

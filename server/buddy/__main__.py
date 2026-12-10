@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,13 @@ def main() -> None:
     if host in ("0.0.0.0", "::"):
         print("Warning: listening on every interface. Only tailnet addresses will be let in, "
               "but binding to the Tailscale IP is safer.", file=sys.stderr)
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        print("Note: not running as root, so Buddy can only do what this user can. "
+              "The systemd unit in deploy/ runs it as root.", file=sys.stderr)
+    mcp = config.DATA_DIR / "mcp.json"
+    if mcp.exists():
+        print(f"Loading MCP servers from {mcp}. Every call they make waits for your approval.")
 
     if created:
         print(f"\nNew auth key created in {config.AUTH_KEY_FILE}:\n\n    {key}\n\n"

@@ -1,9 +1,14 @@
 import * as IntentLauncher from 'expo-intent-launcher';
-import { Linking } from 'react-native';
+import { Linking, Vibration } from 'react-native';
 
 import type { ActionResult, DeviceActionMessage, DeviceKind } from '../protocol';
 
 export const deviceKind: DeviceKind = 'android';
+
+/** An approval card arrived: a short buzz so you notice. */
+export function requestAttention(): void {
+  Vibration.vibrate([0, 60, 80, 60]);
+}
 
 export async function runAction(msg: DeviceActionMessage): Promise<ActionResult> {
   const p = msg.parameters;

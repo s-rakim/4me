@@ -18,15 +18,15 @@ class Settings(BaseModel):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     web_search: bool = False
-    # On: every action waits for you. Off: plain look-ups (see readonly.py) and
-    # reading mail/calendar run without asking. Changes always wait for you.
-    hitl_mandatory: bool = True
     approval_timeout_seconds: int = Field(default=300, ge=15, le=3600)
     shell_timeout_seconds: int = Field(default=120, ge=5, le=3600)
 
     def public_view(self) -> dict:
         """What the apps get back: keys are never sent out, only whether they're set."""
         data = self.model_dump(exclude=set(PROVIDER_KEYS))
+        # Not a setting: every action waits for a person, always. Reported so
+        # the apps can show it, and anything sent back for it is ignored.
+        data["hitl_mandatory"] = True
         for name in PROVIDER_KEYS:
             value = getattr(self, name)
             data[name.replace("_api_key", "_key_set")] = bool(value)
@@ -42,7 +42,6 @@ class SettingsUpdate(BaseModel):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     web_search: bool | None = None
-    hitl_mandatory: bool | None = None
     approval_timeout_seconds: int | None = Field(default=None, ge=15, le=3600)
     shell_timeout_seconds: int | None = Field(default=None, ge=5, le=3600)
 

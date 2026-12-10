@@ -1,0 +1,14 @@
+{
+  "name": "buddy-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "web": "npm --prefix ../app run export:web",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "build:windows": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --no-bundle"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

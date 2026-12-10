@@ -1,4 +1,4 @@
-import { X } from 'lucide-react-native';
+import { Lock, X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
@@ -34,7 +34,6 @@ export function SettingsPanel({ mode, connection, online, telemetry, onSaveConne
   const [server, setServer] = useState<ServerSettings | null>(null);
   const [model, setModel] = useState('');
   const [keys, setKeys] = useState<Record<Provider, string>>({ gemini: '', openai: '', anthropic: '' });
-  const [hitl, setHitl] = useState(true);
   const [webSearch, setWebSearch] = useState(false);
   const [note, setNote] = useState<{ text: string; bad?: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -47,7 +46,6 @@ export function SettingsPanel({ mode, connection, online, telemetry, onSaveConne
       .then((s) => {
         setServer(s);
         setModel(s.provider_model);
-        setHitl(s.hitl_mandatory);
         setWebSearch(s.web_search);
       })
       .catch(() => {});
@@ -64,7 +62,7 @@ export function SettingsPanel({ mode, connection, online, telemetry, onSaveConne
         setNote({ text: 'Add the server address and auth key to connect.', bad: true });
         return;
       }
-      const patch: Record<string, unknown> = { hitl_mandatory: hitl, web_search: webSearch };
+      const patch: Record<string, unknown> = { web_search: webSearch };
       if (model.trim()) patch.provider_model = model.trim();
       for (const [p] of PROVIDERS) if (keys[p].trim()) patch[`${p}_api_key`] = keys[p].trim();
       const r = await apiCall<ServerSettings & { model_ready: boolean; model_error: string | null }>(next, '/settings', {
@@ -151,10 +149,10 @@ export function SettingsPanel({ mode, connection, online, telemetry, onSaveConne
 
         <Toggle
           label="HITL Approval Mandatory"
-          value={hitl}
-          onChange={setHitl}
-          disabled={!online}
-          hint={hitl ? 'Every action waits for your approval.' : 'Plain look-ups run without asking. Changes still wait for you.'}
+          value
+          locked
+          onChange={() => {}}
+          hint="Always on. Every action Buddy takes, reads included, waits for your tap."
         />
         <Toggle label="Voice Readout" value={conn.speakReplies} onChange={(v) => setConn({ ...conn, speakReplies: v })} />
         <Toggle label="Web Search" value={webSearch} onChange={setWebSearch} disabled={!online} />
@@ -173,6 +171,10 @@ export function SettingsPanel({ mode, connection, online, telemetry, onSaveConne
         {telemetry && !telemetry.google_connected && (
           <Text style={s.hint}>Run buddy-server --google-login on the server to connect.</Text>
         )}
+        <Row
+          label="MCP servers"
+          value={telemetry ? (telemetry.mcp_servers?.length ? telemetry.mcp_servers.join(', ') : 'None') : '—'}
+        />
         <Row label="Devices online" value={telemetry ? String(telemetry.devices) : '—'} />
 
         <Text style={s.foot}>
@@ -203,15 +205,25 @@ function Input(p: { value: string; onChange: (v: string) => void; placeholder?: 
   );
 }
 
-function Toggle(p: { label: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean; hint?: string }) {
+function Toggle(p: {
+  label: string;
+  value: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  locked?: boolean;
+  hint?: string;
+}) {
   return (
     <View style={{ marginTop: 14 }}>
       <View style={s.toggleRow}>
-        <Text style={[s.toggleLabel, p.disabled && { opacity: 0.5 }]}>{p.label}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+          {p.locked && <Lock size={13} color={c.cyan} />}
+          <Text style={[s.toggleLabel, p.disabled && { opacity: 0.5 }]}>{p.label}</Text>
+        </View>
         <Switch
           value={p.value}
           onValueChange={p.onChange}
-          disabled={p.disabled}
+          disabled={p.disabled || p.locked}
           trackColor={{ false: c.line2, true: c.cyanDeep }}
           thumbColor={p.value ? c.cyan : c.dim}
           {...({ activeThumbColor: c.cyan } as any)}

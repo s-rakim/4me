@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
-import { deviceKind, runAction } from './actions';
+import { deviceKind, requestAttention, runAction } from './actions';
 import { ApiError, apiCall } from './api';
 import type { ApprovalCard, ChatMessage, ServerMessage, ServerSettings, Telemetry } from './protocol';
 import type { Connection } from './storage';
@@ -70,13 +70,11 @@ export function useBuddy(conn: Connection | null) {
             break;
           case 'APPROVAL_REQUIRED':
             setApprovals((a) => (a.some((x) => x.approval_id === msg.data.approval_id) ? a : [...a, msg.data]));
+            requestAttention();
             break;
           case 'APPROVAL_RESOLVED':
             setApprovals((a) => a.filter((x) => x.approval_id !== msg.approval_id));
             if (msg.reason === 'timed_out') say('system', 'An approval card expired without an answer.');
-            break;
-          case 'ACTIVITY':
-            say('system', msg.text);
             break;
           case 'EXECUTE_DEVICE_ACTION': {
             let result;

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import os
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -18,11 +19,13 @@ from pydantic_ai.capabilities import WebSearch
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
 from . import config, telemetry
-from .agent import BuddyDeps, ModelConfigError, buddy, build_model
+from .agent import BuddyDeps, ModelConfigError, buddy, build_model, load_mcp
 from .audit import AuditLog
 from .hub import Client, DeviceKind, Hub
 from .settings import SettingsStore, SettingsUpdate
 from .workspace import Workspace
+
+log = logging.getLogger("buddy")
 
 AUTH_TIMEOUT = 10
 HISTORY_LIMIT = 60
@@ -78,7 +81,12 @@ class AuthMessage(BaseModel):
     name: str = Field(default="", max_length=60)
 
 
-def create_app(data_dir: Path | None = None, auth_key: str | None = None, workspace: Workspace | None = None) -> FastAPI:
+def create_app(
+    data_dir: Path | None = None,
+    auth_key: str | None = None,
+    workspace: Workspace | None = None,
+    toolsets: list | None = None,
+) -> FastAPI:
     data_dir = data_dir or config.DATA_DIR
     key = auth_key or config.load_auth_key()[0]
     networks = trusted_networks()
@@ -87,11 +95,33 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None, worksp
     hub = Hub(audit)
     google = workspace or Workspace(data_dir / "google_token.json")
     sessions: dict[str, Session] = {}
+    mcp_live: list = []
+
+    if toolsets is None:
+        try:
+            toolsets = load_mcp(data_dir / "mcp.json")
+        except (OSError, ValueError) as e:
+            log.error("mcp.json couldn't be loaded, carrying on without MCP: %s", e)
+            audit.write("mcp_error", None, error=str(e))
+            toolsets = []
+
+    def mcp_name(ts) -> str:
+        return getattr(getattr(ts, "wrapped", None), "prefix", None) or ts.label
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         audit.write("server_started")
-        yield
+        async with AsyncExitStack() as stack:
+            # Start each MCP server once and keep it running. One that won't
+            # start is left out rather than taking Buddy down with it.
+            for ts in toolsets:
+                try:
+                    await stack.enter_async_context(ts)
+                    mcp_live.append(ts)
+                except Exception as e:
+                    log.error("MCP server %s didn't start: %s", mcp_name(ts), e)
+                    audit.write("mcp_error", mcp_name(ts), error=repr(e))
+            yield
 
     app = FastAPI(title="Buddy", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     extra_origins = [o.strip() for o in os.environ.get("BUDDY_CORS_ORIGINS", "").split(",") if o.strip()]
@@ -165,6 +195,7 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None, worksp
                 result = await buddy.run(
                     req.message, model=model, deps=deps,
                     message_history=session.messages or None, capabilities=caps,
+                    toolsets=mcp_live or None,
                 )
             except Exception as e:  # provider/network errors: report, don't crash
                 audit.write("chat_error", session_id, error=repr(e))
@@ -191,7 +222,7 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None, worksp
     @app.get("/telemetry", dependencies=authed)
     async def get_telemetry():
         return {**await telemetry.snapshot(), "devices": len(hub.clients), "google_connected": google.connected,
-                "pending_approvals": len(hub.pending)}
+                "pending_approvals": len(hub.pending), "mcp_servers": [mcp_name(t) for t in mcp_live]}
 
     @app.get("/devices", dependencies=authed)
     async def devices():

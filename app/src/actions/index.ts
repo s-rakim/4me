@@ -15,6 +15,11 @@ function detectKind(): DeviceKind {
 
 export const deviceKind: DeviceKind = detectKind();
 
+/** An approval card arrived: pull the desktop window forward if it's hidden. */
+export function requestAttention(): void {
+  tauriInvoke()?.('request_attention').catch(() => {});
+}
+
 export async function runAction(msg: DeviceActionMessage): Promise<ActionResult> {
   const invoke = tauriInvoke();
   if (!invoke) {
