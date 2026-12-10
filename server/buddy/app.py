@@ -12,15 +12,17 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from pydantic_ai.capabilities import WebSearch
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
-from . import config
+from . import config, telemetry
 from .agent import BuddyDeps, ModelConfigError, buddy, build_model
 from .audit import AuditLog
 from .hub import Client, DeviceKind, Hub
 from .settings import SettingsStore, SettingsUpdate
+from .workspace import Workspace
 
 AUTH_TIMEOUT = 10
 HISTORY_LIMIT = 60
@@ -29,6 +31,10 @@ HISTORY_LIMIT = 60
 # with the right key, unless you add it to BUDDY_TRUSTED_NETWORKS (comma-separated CIDRs,
 # e.g. a ZeroTier subnet).
 DEFAULT_NETWORKS = ["100.64.0.0/10", "fd7a:115c:a1e0::/48", "127.0.0.0/8", "::1/128"]
+
+
+# The desktop app's web view loads from these origins and calls the API cross-origin.
+DESKTOP_ORIGINS = ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"]
 
 
 def trusted_networks() -> list[ipaddress._BaseNetwork]:
@@ -72,13 +78,14 @@ class AuthMessage(BaseModel):
     name: str = Field(default="", max_length=60)
 
 
-def create_app(data_dir: Path | None = None, auth_key: str | None = None) -> FastAPI:
+def create_app(data_dir: Path | None = None, auth_key: str | None = None, workspace: Workspace | None = None) -> FastAPI:
     data_dir = data_dir or config.DATA_DIR
     key = auth_key or config.load_auth_key()[0]
     networks = trusted_networks()
     store = SettingsStore(data_dir / "settings.json")
     audit = AuditLog(data_dir / "audit.sqlite3")
     hub = Hub(audit)
+    google = workspace or Workspace(data_dir / "google_token.json")
     sessions: dict[str, Session] = {}
 
     @asynccontextmanager
@@ -87,6 +94,13 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None) -> Fas
         yield
 
     app = FastAPI(title="Buddy", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+    extra_origins = [o.strip() for o in os.environ.get("BUDDY_CORS_ORIGINS", "").split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=DESKTOP_ORIGINS + extra_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
     app.state.hub = hub
     app.state.store = store
     app.state.audit = audit
@@ -143,6 +157,7 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None) -> Fas
             settings=settings,
             source_device=req.source_device,
             source_name=req.device_name or req.source_device,
+            workspace=google,
         )
         caps = [WebSearch()] if settings.web_search else None
         async with session.lock:
@@ -172,6 +187,11 @@ def create_app(data_dir: Path | None = None, auth_key: str | None = None) -> Fas
         if not await hub.resolve(decision.approval_id, decision.approved, by=by):
             raise HTTPException(404, "That approval has expired or was already answered")
         return {"status": "resolved", "approved": decision.approved}
+
+    @app.get("/telemetry", dependencies=authed)
+    async def get_telemetry():
+        return {**await telemetry.snapshot(), "devices": len(hub.clients), "google_connected": google.connected,
+                "pending_approvals": len(hub.pending)}
 
     @app.get("/devices", dependencies=authed)
     async def devices():

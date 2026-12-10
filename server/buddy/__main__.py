@@ -29,7 +29,16 @@ def main() -> None:
     parser.add_argument("--host", help="Address to listen on (default: this machine's Tailscale IP)")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--show-key", action="store_true", help="Print the auth key and exit")
+    parser.add_argument("--google-login", metavar="CLIENT_SECRET_JSON",
+                        help="Connect Gmail/Calendar using an OAuth client file from Google Cloud, then exit")
     args = parser.parse_args()
+
+    if args.google_login:
+        from pathlib import Path
+
+        from .workspace import login
+        login(Path(args.google_login), config.DATA_DIR / "google_token.json")
+        return
 
     key, created = config.load_auth_key()
     if args.show_key:
