@@ -190,6 +190,40 @@ fn drive(steps: &[Step], space: (u32, u32), screen: (u32, u32)) -> Result<(usize
     Ok((steps.len(), None))
 }
 
+// ---- dictation: typing what you say, where your cursor is -------------------------
+
+fn keyboard() -> Result<Enigo, String> {
+    Enigo::new(&Settings::default()).map_err(|e| format!("Can't type here: {e}"))
+}
+
+/// Types text into whatever has focus. A line break is Shift+Enter, which
+/// starts a new line in chat apps and editors instead of sending.
+pub fn type_text(text: &str) -> Result<(), String> {
+    let mut enigo = keyboard()?;
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            press_keys(&mut enigo, "shift+enter")?;
+        }
+        if !line.is_empty() {
+            enigo.text(line).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn press(combo: &str) -> Result<(), String> {
+    press_keys(&mut keyboard()?, combo)
+}
+
+/// Backspace over the last `n` characters typed ("scratch that").
+pub fn erase(n: u32) -> Result<(), String> {
+    let mut enigo = keyboard()?;
+    for _ in 0..n.min(2000) {
+        enigo.key(Key::Backspace, Direction::Click).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// "ctrl+shift+t", "enter", "alt+f4": hold the modifiers, tap the last key.
 fn press_keys(enigo: &mut Enigo, combo: &str) -> Result<(), String> {
     let names: Vec<&str> = combo.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();

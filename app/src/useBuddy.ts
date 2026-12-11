@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 
 import { deviceKind, requestAttention, runAction } from './actions';
 import { ApiError, apiCall } from './api';
-import type { ApprovalCard, ChatMessage, ServerMessage, ServerSettings, Telemetry, VoiceMessage, VoiceStatus } from './protocol';
+import type { ApprovalCard, ChatMessage, DictationMessage, ServerMessage, ServerSettings, Telemetry, VoiceMessage, VoiceStatus } from './protocol';
 import type { Connection } from './storage';
 
 export type Status = 'not_set_up' | 'connecting' | 'online' | 'offline' | 'bad_key';
@@ -21,6 +21,7 @@ export function useBuddy(conn: Connection | null) {
   const sessionId = useRef<string | null>(null);
   // Voice messages go to useTalk; it sets this.
   const onVoice = useRef<((m: VoiceMessage) => void) | null>(null);
+  const onDictation = useRef<((m: DictationMessage) => void) | null>(null);
   // While you're answering cards by voice, a new card doesn't yank the window forward.
   const answeringByVoice = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -101,6 +102,9 @@ export function useBuddy(conn: Connection | null) {
             onVoice.current?.(msg);
             break;
           }
+          case 'DICTATION':
+            onDictation.current?.(msg);
+            break;
           case 'HEARD':
           case 'LIVE_STATE':
           case 'LIVE':
@@ -250,6 +254,6 @@ export function useBuddy(conn: Connection | null) {
 
   return {
     status, approvals, messages, telemetry, busy, voice, send, decide, say, newConversation, getSettings,
-    wsSend, onVoice, answeringByVoice,
+    wsSend, onVoice, onDictation, answeringByVoice, api,
   };
 }

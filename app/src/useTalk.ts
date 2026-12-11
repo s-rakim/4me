@@ -17,7 +17,7 @@ const FOLLOW_UP_MS = 9000;
 
 /** Everything about talking to Buddy out loud: "Buddy" wake-ups, live
  * conversations, and reading things out. */
-export function useTalk(buddy: Buddy, opts: { wake: boolean }) {
+export function useTalk(buddy: Buddy, opts: { wake: boolean; dictating?: boolean }) {
   const voice = useVoice();
   const [session, setSessionState] = useState<Session | null>(null);
   const [phase, setPhaseState] = useState<Phase>('listening');
@@ -60,7 +60,11 @@ export function useTalk(buddy: Buddy, opts: { wake: boolean }) {
   const wantMic =
     native.hasNative &&
     online &&
-    ((opts.wake && earsReady) || session === 'live' || (session === 'classic' && earsReady) || (answering && earsReady));
+    ((opts.wake && earsReady) ||
+      (opts.dictating && earsReady) ||
+      session === 'live' ||
+      (session === 'classic' && earsReady) ||
+      (answering && earsReady));
 
   useEffect(() => {
     if (!wantMic) return;

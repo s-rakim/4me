@@ -319,7 +319,7 @@ def test_google_tools_hidden_until_connected(tmp_path, monkeypatch):
     use_model(monkeypatch, FunctionModel(fn))
     with TestClient(app) as c:
         c.post("/chat", headers=AUTH, json={"message": "hi"})
-    assert seen["tools"] == {"run_shell", "write_file", "device_action"}
+    assert seen["tools"] == {"run_shell", "write_file", "device_action", "remember_words"}
 
 
 def test_reading_mail_marks_it_untrusted(setup, monkeypatch):

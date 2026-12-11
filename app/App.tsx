@@ -27,11 +27,13 @@ import { c } from './src/ui/theme';
 import { TopBar } from './src/ui/TopBar';
 import { VoiceBar } from './src/ui/VoiceBar';
 import { type Status, useBuddy } from './src/useBuddy';
+import { useDictation } from './src/useDictation';
 import { useTalk } from './src/useTalk';
 import { useVoiceApprovals } from './src/voiceApprovals';
 
 const SUGGESTIONS = ['What’s running in Docker?', 'How much disk space is left?', 'Set an alarm for 6:30 tomorrow'];
-const HELP = '/new – fresh conversation · /voice – start or stop voice · /stats – server load · /settings';
+const HELP =
+  '/new – fresh conversation · /voice – start or stop voice · /dictate – type by voice into any app · /stats – server load · /settings';
 
 // The desktop app's second window: just the floating orb.
 const ORB_WINDOW =
@@ -56,7 +58,13 @@ function Main() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [input, setInput] = useState('');
   const buddy = useBuddy(conn);
-  const talk = useTalk(buddy, { wake: !!conn?.wake });
+  const endTalk = useRef<() => void>(() => {});
+  const dict = useDictation(
+    buddy,
+    useCallback(() => endTalk.current(), []),
+  );
+  const talk = useTalk(buddy, { wake: !!conn?.wake, dictating: dict.on });
+  endTalk.current = talk.end;
   const list = useRef<FlatList<ChatMessage>>(null);
 
   useEffect(() => {
@@ -91,15 +99,19 @@ function Main() {
     if (conn) native.bubble.setAuto(conn.bubble);
   }, [conn]);
 
+  const canDictate = dict.supported && buddy.status === 'online' && buddy.voice?.state === 'ready';
+
   const orbMode: OrbMode = buddy.approvals.length
     ? 'approval'
     : talk.session
       ? talk.phase
       : talk.speaking
         ? 'speaking'
-        : talk.listeningForName
-          ? 'idle'
-          : 'off';
+        : dict.on
+          ? 'dictating'
+          : talk.listeningForName
+            ? 'idle'
+            : 'off';
   useEffect(() => {
     native.orbState({ mode: orbMode, level: talk.level, pending: buddy.approvals.length });
   }, [orbMode, talk.level, buddy.approvals.length]);
@@ -121,6 +133,7 @@ function Main() {
     if (cmd === '/new') return buddy.newConversation();
     if (cmd === '/settings') return setSettingsOpen(true);
     if (cmd === '/voice') return void talk.toggle();
+    if (cmd === '/dictate') return void dict.toggle();
     if (cmd === '/help') return buddy.say('system', HELP);
     if (cmd === '/stats') {
       const t = buddy.telemetry;
@@ -189,11 +202,29 @@ function Main() {
             keyboardShouldPersistTaps="handled"
           />
           <View style={s.dock}>
-            {talk.session && <VoiceBar mode={talk.phase} level={talk.level} partial={talk.partial} compact={!desktop} />}
-            {!talk.session && talk.listeningForName && (
+            {dict.on ? (
+              <VoiceBar
+                mode="dictating"
+                level={talk.level}
+                partial={dict.note || dict.last}
+                compact={!desktop}
+                hint={`Say “stop typing” or “acha kuandika” · ${dict.how}`}
+                onStop={dict.stop}
+              />
+            ) : (
+              talk.session && <VoiceBar mode={talk.phase} level={talk.level} partial={talk.partial} compact={!desktop} />
+            )}
+            {!talk.session && !dict.on && (talk.listeningForName || canDictate) && (
               <View style={s.wakeHint}>
                 <Orb size={22} mode={orbMode} level={talk.level} />
-                <Text style={s.wakeText}>Say “{buddy.voice?.wake_word || 'buddy'}” any time</Text>
+                <Text style={s.wakeText}>
+                  {talk.listeningForName ? `Say “${buddy.voice?.wake_word || 'buddy'}” any time` : 'Voice is ready'}
+                </Text>
+                {canDictate && (
+                  <Pressable onPress={dict.start} hitSlop={8}>
+                    <Text style={s.wakeLink}>Dictate</Text>
+                  </Pressable>
+                )}
                 {native.bubble.supported && (
                   <Pressable onPress={() => native.bubble.enter()} hitSlop={8}>
                     <Text style={s.wakeLink}>Float</Text>

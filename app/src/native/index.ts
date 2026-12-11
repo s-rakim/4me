@@ -94,3 +94,35 @@ export function orbDrag(): void {
 export function orbOpen(): void {
   invoke?.('show_main').catch(() => {});
 }
+
+/** Dictation: typing what you say into whatever app has your cursor. Started
+ * by hand, with a hotkey that works from any app. Each call returns an error
+ * to show, or null. */
+export const dictation = {
+  supported: hasNative,
+  how: 'Ctrl+Alt+Space',
+  begin: () => {},
+  async type(text: string): Promise<string | null> {
+    if (!invoke) return 'Dictation needs the desktop app';
+    return invoke('dictate_type', { text }).then(() => null, (e: unknown) => String(e));
+  },
+  async key(keys: string): Promise<string | null> {
+    if (!invoke) return 'Dictation needs the desktop app';
+    return invoke('dictate_key', { keys }).then(() => null, (e: unknown) => String(e));
+  },
+  /** Backspace over the last `n` characters typed. */
+  async erase(n: number): Promise<string | null> {
+    if (!invoke) return null;
+    return invoke('dictate_erase', { n }).then(() => null, (e: unknown) => String(e));
+  },
+  /** The hotkey was pressed. */
+  onToggle(cb: () => void): () => void {
+    let un: (() => void) | null = null;
+    let gone = false;
+    tauri()?.event?.listen('buddy://dictate', () => cb()).then((f: () => void) => (gone ? f() : (un = f)));
+    return () => {
+      gone = true;
+      un?.();
+    };
+  },
+};

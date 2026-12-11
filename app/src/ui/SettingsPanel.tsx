@@ -7,6 +7,7 @@ import * as native from '../native';
 import type { ServerSettings, Telemetry, VoiceStatus } from '../protocol';
 import { type Connection, normaliseUrl } from '../storage';
 import { c } from './theme';
+import { VocabSection } from './VocabSection';
 
 const MODELS: [string, string][] = [
   ['google-gla:gemini-2.5-flash', 'Gemini 2.5 Flash'],
@@ -238,8 +239,11 @@ export function SettingsPanel({ mode, connection, online, telemetry, voice, onSa
           </>
         )}
         <Text style={s.hint}>
-          Approve by voice: Buddy reads the card out and gives you a code. Say “approve” and the code, or “deny”.
+          Approve by voice: Buddy reads the card out and gives you a code. Say “approve” and the code, or “deny”. In
+          Swahili: “kubali” and the code, or “kataa”.
         </Text>
+
+        <VocabSection connection={connection} online={online} />
 
         <Text style={[s.section, { marginTop: 26 }]}>This Device</Text>
         <Label>Device Name:</Label>

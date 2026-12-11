@@ -1,5 +1,6 @@
 package dev.buddy.control
 
+import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
@@ -23,13 +24,49 @@ class ControlService : AccessibilityService() {
     @Volatile
     var instance: ControlService? = null
       private set
+
+    /** Set by the module while Buddy's JS is running: true if it took the tap. */
+    @Volatile
+    var onButton: (() -> Boolean)? = null
+
+    /** The button was tapped while Buddy wasn't on screen: it was opened to dictate. */
+    private val dictateRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun takeDictateRequest(): Boolean = dictateRequested.getAndSet(false)
   }
+
+  private var buttonCallback: Any? = null
 
   override fun onServiceConnected() {
     instance = this
+    // The accessibility button (in the nav bar, or floating) starts and stops
+    // dictation from any app.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val cb = object : AccessibilityButtonController.AccessibilityButtonCallback() {
+        override fun onClicked(controller: AccessibilityButtonController) = buttonTapped()
+      }
+      accessibilityButtonController.registerAccessibilityButtonCallback(cb)
+      buttonCallback = cb
+    }
+  }
+
+  private fun buttonTapped() {
+    if (onButton?.invoke() == true) return
+    // Buddy isn't on screen, so it can't hear you: open it, and it floats as
+    // the orb and starts dictating once it's up.
+    dictateRequested.set(true)
+    packageManager.getLaunchIntentForPackage(packageName)?.let {
+      it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+      startActivity(it)
+    }
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      (buttonCallback as? AccessibilityButtonController.AccessibilityButtonCallback)?.let {
+        accessibilityButtonController.unregisterAccessibilityButtonCallback(it)
+      }
+    }
     instance = null
     return super.onUnbind(intent)
   }
@@ -95,6 +132,69 @@ class ControlService : AccessibilityService() {
       putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
     }
     return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+  }
+
+  // ---- dictation: text goes in at the cursor, not over the whole box ----------
+
+  private class Field(val node: AccessibilityNodeInfo, val text: String, val start: Int, val end: Int)
+
+  private fun field(): Field? {
+    val node = focusedInput() ?: return null
+    if (!node.isEditable) return null
+    val showingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText
+    val text = if (showingHint) "" else node.text?.toString() ?: ""
+    var start = node.textSelectionStart
+    var end = node.textSelectionEnd
+    if (start < 0 || end < 0 || start > text.length || end > text.length) {
+      start = text.length
+      end = text.length
+    }
+    return Field(node, text, minOf(start, end), maxOf(start, end))
+  }
+
+  private fun write(f: Field, text: String, cursor: Int): Boolean {
+    val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+    if (!f.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
+    moveCursor(f.node, cursor.coerceIn(0, text.length))
+    return true
+  }
+
+  private fun moveCursor(node: AccessibilityNodeInfo, at: Int) {
+    val sel = Bundle().apply {
+      putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, at)
+      putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, at)
+    }
+    node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+  }
+
+  /** Puts text where the cursor is (replacing a selection, like typing would). */
+  fun insertText(text: String): Boolean {
+    val f = field() ?: return false
+    val out = f.text.substring(0, f.start) + text + f.text.substring(f.end)
+    return write(f, out, f.start + text.length)
+  }
+
+  /** Deletes `chars` characters before the cursor ("scratch that"). */
+  fun eraseText(chars: Int): Boolean {
+    val f = field() ?: return false
+    if (f.start != f.end) return write(f, f.text.substring(0, f.start) + f.text.substring(f.end), f.start)
+    var from = f.start
+    repeat(chars.coerceIn(0, 5000)) { if (from > 0) from = f.text.offsetByCodePoints(from, -1) }
+    return write(f, f.text.substring(0, from) + f.text.substring(f.end), from)
+  }
+
+  /** The few keys a phone can press for you while dictating. */
+  fun dictateKey(keys: String): Boolean {
+    val f = field()
+    return when (keys.lowercase()) {
+      "enter" -> key("enter")
+      "backspace" -> eraseText(1)
+      "left" -> f != null && f.start > 0 && true.also { moveCursor(f.node, f.text.offsetByCodePoints(f.start, -1)) }
+      "right" -> f != null && f.end < f.text.length && true.also { moveCursor(f.node, f.text.offsetByCodePoints(f.end, 1)) }
+      "home" -> f != null && true.also { moveCursor(f.node, 0) }
+      "end" -> f != null && true.also { moveCursor(f.node, f.text.length) }
+      else -> false
+    }
   }
 
   fun key(name: String): Boolean = when (name.lowercase()) {

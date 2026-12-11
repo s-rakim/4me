@@ -2,7 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import { Animated, Easing, Platform, StyleSheet, View } from 'react-native';
 import Svg, { Circle, ClipPath, Defs, Ellipse, G, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg';
 
-export type OrbMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'approval' | 'off';
+export type OrbMode = 'idle' | 'listening' | 'thinking' | 'speaking' | 'approval' | 'dictating' | 'off';
 
 const native = Platform.OS !== 'web';
 
@@ -13,6 +13,7 @@ const GLOW: Record<OrbMode, string> = {
   thinking: '#5B8CFF',
   speaking: '#FF4FB0',
   approval: '#FFB020',
+  dictating: '#2EE6A6',
 };
 
 // Wavy ribbons of light, drawn in a 200x200 box and clipped to the sphere.
@@ -67,7 +68,7 @@ export function Orb({ size, mode, level = 0 }: { size: number; mode: OrbMode; le
     return () => loop.stop();
   }, [mode, alert]);
 
-  const gain = mode === 'speaking' ? 0.24 : mode === 'listening' ? 0.12 : 0.04;
+  const gain = mode === 'speaking' ? 0.24 : mode === 'listening' || mode === 'dictating' ? 0.12 : 0.04;
   useEffect(() => {
     Animated.timing(lvl, { toValue: Math.max(0, Math.min(1, level)) * gain, duration: 90, useNativeDriver: native }).start();
   }, [level, gain, lvl]);

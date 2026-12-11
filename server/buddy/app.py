@@ -24,7 +24,8 @@ from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, User
 from . import config, telemetry
 from .agent import BuddyDeps, ModelConfigError, buddy, build_model, load_mcp
 from .audit import AuditLog
-from .ears import Ears, Heard, Listener, Transcribe
+from .dictation import Vocab, clean_word
+from .ears import Ears, Heard, Listener, Transcribe, Typed
 from .hub import Client, DeviceKind, Hub
 from .live import LiveTalk
 from .settings import SettingsStore, SettingsUpdate
@@ -103,6 +104,15 @@ class ApprovalDecision(BaseModel):
     via: Literal["tap", "hold", "voice"] | None = None  # how you answered, for the audit log
 
 
+class VocabUpdate(BaseModel):
+    """Teach or unteach a word in Settings. One thing at a time is plenty."""
+    word: str | None = Field(default=None, max_length=60)
+    heard: str | None = Field(default=None, max_length=60)
+    write: str | None = Field(default=None, max_length=60)
+    forget_word: str | None = Field(default=None, max_length=60)
+    forget_heard: str | None = Field(default=None, max_length=60)
+
+
 class AuthMessage(BaseModel):
     type: Literal["AUTH"]
     key: str
@@ -130,6 +140,7 @@ def create_app(
     protected = (str(data_dir.resolve()), code_dir)
     mcp_live: list = []
     ears = Ears(transcriber)
+    vocab = Vocab(data_dir / "vocab.json")
     listeners: dict[str, Listener] = {}
     talks: dict[str, LiveTalk] = {}
 
@@ -246,6 +257,7 @@ def create_app(
             source_name=name or device,
             workspace=google,
             protected_paths=protected,
+            vocab=vocab,
         )
         caps = [WebSearch()] if settings.web_search else None
         async with session.lock:
@@ -293,6 +305,23 @@ def create_app(
     @app.get("/devices", dependencies=authed)
     async def devices():
         return hub.online_devices()
+
+    @app.get("/vocab", dependencies=authed)
+    async def get_vocab():
+        return vocab.snapshot()
+
+    @app.post("/vocab", dependencies=authed)
+    async def update_vocab(u: VocabUpdate):
+        if u.word is not None and not vocab.learn_word(u.word):
+            raise HTTPException(400, "Words are letters and numbers, up to four words.")
+        if (u.heard is None) != (u.write is None):
+            raise HTTPException(400, "Give both what it hears and what to write.")
+        if u.heard is not None and not vocab.learn_fix(u.heard, u.write or ""):
+            raise HTTPException(400, "Both sides are plain words, up to four, and must differ.")
+        if u.forget_word or u.forget_heard:
+            vocab.forget(word=u.forget_word, heard=u.forget_heard)
+        audit.write("vocab_changed", None, fields=sorted(u.model_dump(exclude_none=True)))
+        return vocab.snapshot()
 
     @app.get("/audit", dependencies=authed)
     async def audit_log(limit: int = 100):
@@ -343,17 +372,31 @@ def create_app(
             if cid in talks:
                 return None
             talk = live_factory(api_key=s.gemini_api_key, model=s.voice_live_model, voice=s.voice_name,
-                                send=ws.send_json, ask=ask, on_end=lambda: talks.pop(cid, None))
+                                send=ws.send_json, ask=ask, on_end=lambda: talks.pop(cid, None),
+                                words=vocab.top_words(60))
             talks[cid] = talk
             talk.start(first_text)
             audit.write("voice_live_started", cid, device=client.name)
             return None
 
         async def heard(h: Heard) -> None:
-            if h.wake and store.current.voice_live and store.current.gemini_api_key and cid not in talks:
+            dictating = cid in listeners and listeners[cid].dictating
+            if h.wake and not dictating and store.current.voice_live and store.current.gemini_api_key and cid not in talks:
                 start_live(h.text or None)
                 return
             await ws.send_json({"type": "HEARD", "text": h.text, "wake": h.wake})
+
+        def listener() -> Listener:
+            if cid not in listeners:
+                listeners[cid] = Listener(ears, cid, heard, vocab=vocab, on_typed=typed)
+            return listeners[cid]
+
+        async def typed(t: Typed) -> None:
+            on = cid in listeners and listeners[cid].dictating
+            if not on:
+                audit.write("dictation_stopped", cid, device=client.name, by="voice")
+            # The words go to this device only, and are never logged.
+            await ws.send_json({"type": "DICTATION", "on": on, "ops": t.ops, "note": t.note, "lang": t.lang})
 
         try:
             while True:
@@ -391,12 +434,27 @@ def create_app(
                         listeners[cid].flush()
                 elif kind == "EARS":
                     if msg.get("on") is True:
-                        if cid not in listeners:
-                            listeners[cid] = Listener(ears, cid, heard)
-                        listeners[cid].open = msg.get("open") is True
-                    elif cid in listeners:
+                        listener().open = msg.get("open") is True
+                    elif cid in listeners and not listeners[cid].dictating:
                         listeners.pop(cid).close()
                     await ws.send_json({"type": "VOICE_STATE", **voice_status()})
+                elif kind == "DICTATE":
+                    # Started by hand on the device (hotkey, accessibility button, a tap).
+                    on = msg.get("on") is True
+                    if on and ears.state != "ready":
+                        await ws.send_json({"type": "DICTATION", "on": False, "ops": [],
+                                            "note": "Dictation needs a speech model: Settings → Voice."})
+                        continue
+                    if on:
+                        if cid in talks:
+                            talks.pop(cid).stop()
+                        if not listener().dictating:
+                            listener().dictate(True)
+                            audit.write("dictation_started", cid, device=client.name)
+                    elif cid in listeners and listeners[cid].dictating:
+                        listeners[cid].dictate(False)
+                        audit.write("dictation_stopped", cid, device=client.name, by="hand")
+                    await ws.send_json({"type": "DICTATION", "on": on, "ops": [], "note": None})
                 elif kind == "LIVE_START":
                     text = msg.get("text")
                     if error := start_live(text.strip()[:2000] if isinstance(text, str) and text.strip() else None):

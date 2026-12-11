@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 import buddy.ears as ears_module
 from buddy.app import create_app
-from buddy.ears import Ears, Listener, Segmenter, find_name, hosted, is_junk
+from buddy.ears import Ears, Hint, Listener, Segmenter, find_name, hosted, is_junk
 from buddy.live import LiveTalk
 
 KEY = "test-key-0123456789abcdefghij"
@@ -144,7 +144,7 @@ def test_hosted_model_gets_a_wav_with_the_key(monkeypatch):
     real = httpx.Client
     monkeypatch.setattr(ears_module.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     run = hosted("openai/whisper-large-v3-turbo", "hf_secret")
-    assert run(tone(0.5)) == " Buddy, hello"
+    assert run(tone(0.5), Hint()) == (" Buddy, hello", None)
     assert seen["url"] == "https://router.huggingface.co/hf-inference/models/openai/whisper-large-v3-turbo"
     assert seen["auth"] == "Bearer hf_secret"
     assert seen["body"][:4] == b"RIFF"
@@ -155,7 +155,7 @@ def test_your_own_endpoint_url_is_used_as_is(monkeypatch):
     real = httpx.Client
     monkeypatch.setattr(ears_module.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(
         lambda r: seen.setdefault("url", str(r.url)) and httpx.Response(200, json=[{"text": "hi"}])), **kw))
-    assert hosted("https://my-endpoint.example/asr", "k")(tone(0.3)) == "hi"
+    assert hosted("https://my-endpoint.example/asr", "k")(tone(0.3), Hint()) == ("hi", None)
     assert seen["url"] == "https://my-endpoint.example/asr"
 
 
@@ -164,7 +164,7 @@ def test_hosted_errors_are_reported(monkeypatch):
     monkeypatch.setattr(ears_module.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(
         lambda r: httpx.Response(401, text="bad token")), **kw))
     with pytest.raises(RuntimeError, match="401"):
-        hosted("m", "k")(tone(0.3))
+        hosted("m", "k")(tone(0.3), Hint())
 
 
 def test_no_engine_and_no_key_says_how_to_fix_it(monkeypatch):

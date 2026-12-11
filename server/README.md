@@ -106,6 +106,8 @@ start is logged and left out; the rest of Buddy carries on. `GET /telemetry` lis
 | GET | `/telemetry` | `{cpu, ram, disk, uptime_seconds, docker_running, docker_total, devices, google_connected, pending_approvals, mcp_servers, voice}` |
 | GET | `/devices` | Connected apps. |
 | GET | `/audit?limit=100` | Recent audit entries. |
+| GET | `/vocab` | What Buddy has learned: `{words, fixes: [{heard, write}], langs: {en, sw}}` |
+| POST | `/vocab` | One of `{word}`, `{heard, write}`, `{forget_word}`, `{forget_heard}`. Plain words only, up to four. |
 
 Models are `provider:model`, e.g. `google-gla:gemini-2.5-flash`, `openai:gpt-5`,
 `anthropic:claude-sonnet-4-5`.
@@ -126,6 +128,8 @@ Client sends first, within 10 s:
 | → server | `EARS {on, open}`: listen for the name; `open` sends back everything heard (mid-conversation, or waiting on a spoken yes/no) |
 | → server | `AUDIO {pcm}` (base64 16 kHz mono 16-bit, speech only) and `AUDIO_END` |
 | → server | `LIVE_START {text?}` / `LIVE_STOP` |
+| → server | `DICTATE {on}`: start or stop dictation (by hand on the device) |
+| server → | `DICTATION {on, ops: [{t: type\|key\|undo\|redo\|stop, text?, keys?}], note?, lang?}` |
 | server → | `VOICE_STATE {state, model, hosted, wake_word, error, live, live_model, live_ready}` |
 | server → | `HEARD {text, wake, live?}`: a sentence for Buddy (`wake`: it had the name in it) |
 | server → | `LIVE_STATE {state: listening\|thinking\|speaking\|ended, error?}`, `LIVE {from, text}`, `AUDIO_OUT {pcm, rate}`, `AUDIO_FLUSH` |
@@ -155,6 +159,24 @@ default model `gemini-3.1-flash-live-preview`). The live model has two tools: `a
 request through the normal agent and its approval gate, and `end_conversation`. It can't approve
 anything. What you say is sent back to the device as `HEARD {live: true}` so spoken answers to cards work
 mid-conversation.
+
+Languages are English and Swahili only. The local engine (faster-whisper) is made to choose between the
+two for every sentence, leaning on whichever you've spoken more; Hugging Face's hosted API has no language
+parameter, so there a result in another script is treated as misheard and dropped.
+
+## Dictation
+
+`DICTATE {on: true}` switches a device's listener to dictation (`buddy/dictation.py`): every sentence
+comes back as typing steps instead of going to the agent, and nothing dictated is sent to the model or
+written to the audit log (only that dictation started and stopped). Spoken punctuation and commands work
+in English and Swahili; a sentence that starts with the wake word still goes to Buddy, and "stop typing" /
+"acha kuandika" ends it.
+
+It learns. `vocab.json` in the data folder holds names and spellings ("spell …", "correct X to Y",
+`/vocab`, or the agent's `remember_words` tool, which asks first like everything else), plus a count of
+which language you speak. The fixes are applied to everything heard, the words prime the speech model,
+and both go into the agent's and the live voice's instructions. Only plain words get in: letters, digits,
+spaces, ' . -, at most four words.
 
 ## Screen control
 

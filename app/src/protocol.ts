@@ -47,9 +47,33 @@ export type VoiceMessage =
   | { type: 'AUDIO_OUT'; pcm: string; rate: number }
   | { type: 'AUDIO_FLUSH' };
 
+/** One step of dictation: type some text, press keys, take back or redo the
+ * last bit typed, or stop. */
+export interface DictationOp {
+  t: 'type' | 'key' | 'undo' | 'redo' | 'stop';
+  text?: string;
+  keys?: string;
+}
+
+export interface DictationMessage {
+  type: 'DICTATION';
+  on: boolean;
+  ops: DictationOp[];
+  note?: string | null;
+  lang?: string | null;
+}
+
+/** Words and spellings Buddy has learned, and how much of each language you speak. */
+export interface Vocab {
+  words: string[];
+  fixes: { heard: string; write: string }[];
+  langs: { en: number; sw: number };
+}
+
 export type ServerMessage =
   | { type: 'AUTH_OK'; client_id: string; pending: ApprovalCard[]; voice?: VoiceStatus }
   | VoiceMessage
+  | DictationMessage
   | { type: 'APPROVAL_REQUIRED'; data: ApprovalCard }
   | { type: 'APPROVAL_RESOLVED'; approval_id: string; approved: boolean; by?: string; reason?: string }
   | DeviceActionMessage

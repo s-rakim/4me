@@ -2,6 +2,8 @@ import * as Speech from 'expo-speech';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { guessLang } from './lang';
+
 type Done = (text: string) => void;
 
 /** Speech-to-text, mic level for the waveform, and reading replies aloud. */
@@ -101,6 +103,8 @@ export function useVoice() {
     };
     Speech.speak(clean, {
       rate: 1.0,
+      // A Swahili reply gets a Swahili voice where the device has one.
+      language: guessLang(clean) === 'sw' ? 'sw-KE' : undefined,
       onDone: finish,
       onError: finish, // a TTS hiccup shouldn't end the conversation
       onStopped: () => {

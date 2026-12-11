@@ -11,13 +11,17 @@ const SMALL: Record<string, number> = {
   zero: 0, oh: 0, o: 0, one: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7,
   eight: 8, ate: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
   sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
+  // Kiswahili
+  sifuri: 0, moja: 1, mbili: 2, tatu: 3, nne: 4, tano: 5, sita: 6, saba: 7, nane: 8, tisa: 9, kumi: 10,
 };
 const TENS: Record<string, number> = {
   twenty: 20, thirty: 30, forty: 40, fourty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  ishirini: 20, thelathini: 30, arobaini: 40, hamsini: 50, sitini: 60, sabini: 70, themanini: 80, tisini: 90,
 };
 const HUNDRED = /^hundred$/;
 
-/** "Approve forty-seven", "approve four seven", "approve 47" → the digits said: "47". */
+/** "Approve forty-seven", "approve four seven", "approve 47", "kubali arobaini na saba",
+ * "kubali nne saba" → the digits said: "47". */
 export function spokenDigits(text: string): string {
   const words = text.toLowerCase().replace(/[-,.!?]/g, ' ').split(/\s+/).filter(Boolean);
   let out = '';
@@ -25,6 +29,7 @@ export function spokenDigits(text: string): string {
     const w = words[i];
     if (/^\d+$/.test(w)) out += w;
     else if (w in TENS) {
+      if (words[i + 1] === 'na' && words[i + 2] in SMALL) i++; // "arobaini na saba"
       const next = words[i + 1];
       if (next && next in SMALL && SMALL[next] < 10 && SMALL[next] > 0) {
         out += String(TENS[w] + SMALL[next]);
@@ -52,8 +57,10 @@ export function spokenDigits(text: string): string {
   return out;
 }
 
-const DENY = /\b(deny|denied|decline|reject|no|nope|cancel|stop|don'?t|do not|never ?mind)\b/i;
-const APPROVE = /\b(approve[ds]?|approval|yes|yeah|yep|confirm(ed)?|go ahead|do it|run it|accept(ed)?|okay|ok)\b/i;
+const DENY =
+  /\b(deny|denied|decline|reject|no|nope|cancel|stop|don'?t|do not|never ?mind|kataa|nakataa|hapana|usifanye|sitaki|ghairi|acha)\b/i;
+const APPROVE =
+  /\b(approve[ds]?|approval|yes|yeah|yep|confirm(ed)?|go ahead|do it|run it|accept(ed)?|okay|ok|kubali|nakubali|idhinisha|ndiyo|ndio|sawa|endelea|fanya)\b/i;
 
 export type Answer = 'approve' | 'deny' | 'no_code' | 'wrong_code' | null;
 

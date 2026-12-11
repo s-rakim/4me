@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
@@ -161,6 +161,25 @@ fn play_audio(pcm: String, rate: u32) -> Result<u32, String> {
 #[tauri::command]
 fn flush_audio() {
     mic::flush();
+}
+
+// ---- dictation ---------------------------------------------------------------
+// The words come from the server's speech model; these put them where your
+// cursor is, in whatever app has focus. You start and stop it with the hotkey.
+
+#[tauri::command]
+async fn dictate_type(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || screen::type_text(&text)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn dictate_key(keys: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || screen::press(&keys)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn dictate_erase(n: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || screen::erase(n)).await.map_err(|e| e.to_string())?
 }
 
 /// The floating orb was clicked: bring the full window back.
@@ -413,6 +432,8 @@ fn toggle_window(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hotkey = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space);
+    // Dictation on and off, from any app, without taking focus from it.
+    let dictate = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -422,22 +443,44 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
-                    if shortcut == &hotkey && event.state() == ShortcutState::Pressed {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if shortcut == &hotkey {
                         toggle_window(app);
+                    } else if shortcut == &dictate {
+                        let _ = app.emit_to("main", "buddy://dictate", ());
                     }
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![run_device_action, request_attention, mic_start, mic_stop, mic_mute, play_audio, flush_audio, show_main])
+        .invoke_handler(tauri::generate_handler![
+            run_device_action,
+            request_attention,
+            mic_start,
+            mic_stop,
+            mic_mute,
+            play_audio,
+            flush_audio,
+            show_main,
+            dictate_type,
+            dictate_key,
+            dictate_erase
+        ])
         .setup(move |app| {
             // Ctrl+Shift+Space shows or hides Buddy from anywhere.
             if let Err(e) = app.global_shortcut().register(hotkey) {
                 eprintln!("Couldn't register Ctrl+Shift+Space: {e}");
             }
+            // Ctrl+Alt+Space starts or stops dictation.
+            if let Err(e) = app.global_shortcut().register(dictate) {
+                eprintln!("Couldn't register Ctrl+Alt+Space: {e}");
+            }
 
             let show = MenuItem::with_id(app, "show", "Show Buddy  (Ctrl+Shift+Space)", true, None::<&str>)?;
+            let dictation = MenuItem::with_id(app, "dictate", "Dictate  (Ctrl+Alt+Space)", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &dictation, &quit])?;
             TrayIconBuilder::with_id("buddy")
                 .icon(app.default_window_icon().cloned().expect("app icon"))
                 .tooltip("Buddy")
@@ -445,6 +488,9 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => request_attention(app.clone()),
+                    "dictate" => {
+                        let _ = app.emit_to("main", "buddy://dictate", ());
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })

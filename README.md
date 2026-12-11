@@ -57,7 +57,21 @@ audit log records whether each answer was a tap, a hold or your voice.
 
 ## The app
 
-- Chat with conversation memory. `/new`, `/voice`, `/stats`, `/settings` and `/help` work in the input.
+- Chat with conversation memory. `/new`, `/voice`, `/dictate`, `/stats`, `/settings` and `/help` work in the
+  input.
+- **English and Swahili.** That's all Buddy listens for and answers in, mixed however you talk. Where the
+  speech model runs on your server it's held to those two, leaning toward whichever you use more.
+- **Dictation.** Press Ctrl+Alt+Space in any desktop app (on Android, the accessibility button) and talk:
+  Buddy types what you say where your cursor is. Spoken commands work in both languages: "comma"/"koma",
+  "full stop"/"kituo kikuu", "new line"/"mstari mpya", "scratch that"/"futa hiyo", "press enter"/"bonyeza
+  enter", "stop typing"/"acha kuandika". "Buddy, …" mid-dictation still goes to Buddy. Only "press enter"
+  presses Enter, so a chat never gets sent by accident. What you dictate never reaches the AI model or the
+  log. Two quiet minutes and it stops by itself.
+- **It learns your words.** "Correct Sara to Sarah" (or "sahihisha … kuwa …") fixes what was just typed and
+  remembers it; "spell W A N J I R U" types a name and remembers it. Tell Buddy how a name is spelled in
+  chat and it offers to remember it (a low-risk card). The speech model is primed with what you've taught
+  it, and Buddy's replies use your spellings. Settings > Dictation & your words lists it all, to add or
+  remove.
 - **"Buddy" wake-up.** Devices with it on stream speech (not silence) to your server, where the Hugging
   Face model turns it into text. Only sentences with the name go anywhere, and the rest are dropped on the
   spot. "Buddy, what's on my calendar?" works in one go; a bare "Buddy" gives you a few seconds to say the
@@ -102,8 +116,15 @@ cd desktop && npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msv
   sideload but isn't Play Store material.
 - Plain HTTP is allowed in the app because Tailscale already encrypts the traffic.
 - With a Hugging Face API key, every sentence a listening device hears goes to Hugging Face to be checked
-  for the name. Leave the key out and install the local engine (`uv sync --extra voice`) to keep it in the
-  house.
+  for the name (and everything you dictate goes there to be written down). Leave the key out and install
+  the local engine (`uv sync --extra voice`) to keep it in the house.
+- **Swahili works best with the local engine.** Hugging Face's hosted API can't be told which language
+  to expect, so there a sentence that comes back in another script is just dropped. Running locally,
+  Buddy makes the model pick English or Swahili every time. A Whisper model fine-tuned on Swahili does
+  better than the stock ones.
+- **Android dictation** types into the box that has focus through the screen control service, so that has
+  to be on. Turn on its shortcut (Accessibility > Buddy screen control > shortcut) to get the button. Buddy
+  floats as the orb while you dictate, since Android only lets an app on screen use the mic.
 - **Android screen control** is an accessibility service you turn on yourself: Settings > Accessibility >
   Buddy screen control. Android 13+ greys it out for sideloaded apps until you open the app's info page,
   tap ⋮ and pick "Allow restricted settings". Screenshots need Android 11+.

@@ -17,7 +17,12 @@ interface Native {
   setAutoPip(on: boolean): void;
   bringToFront(): void;
   compose(kind: 'sms' | 'email' | 'call' | 'share', to: string, text: string, subject: string, pkg: string | null): string | null;
+  insertText(text: string): boolean;
+  eraseText(chars: number): boolean;
+  dictateKey(keys: string): boolean;
+  takeDictateRequest(): boolean;
   addListener(event: 'onAudio', cb: (e: { pcm: string }) => void): Sub;
+  addListener(event: 'onDictate', cb: () => void): Sub;
 }
 
 export const BuddyControl = requireOptionalNativeModule<Native>('BuddyControl');

@@ -3,7 +3,7 @@
   android:description="@string/buddy_control_description"
   android:accessibilityEventTypes="typeWindowStateChanged"
   android:accessibilityFeedbackType="feedbackGeneric"
-  android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
+  android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows|flagRequestAccessibilityButton"
   android:canRetrieveWindowContent="true"
   android:canPerformGestures="true"
   android:canTakeScreenshot="true"

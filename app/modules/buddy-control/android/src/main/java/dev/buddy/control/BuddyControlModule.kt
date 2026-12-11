@@ -26,10 +26,35 @@ class BuddyControlModule : Module() {
   private val mic = Mic { pcm -> sendEvent("onAudio", mapOf("pcm" to pcm)) }
   private val speaker = Speaker()
   private var autoPip = false
+  @Volatile
+  private var foreground = false
 
   override fun definition() = ModuleDefinition {
     Name("BuddyControl")
-    Events("onAudio")
+    Events("onAudio", "onDictate")
+
+    OnCreate {
+      // The accessibility button: Buddy takes the tap if it's on screen (in
+      // front, or floating as the orb); otherwise the service opens it.
+      ControlService.onButton = {
+        val activity = appContext.currentActivity
+        val floating = activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity.isInPictureInPictureMode
+        if (foreground || floating) {
+          sendEvent("onDictate", emptyMap<String, Any>())
+          true
+        } else {
+          false
+        }
+      }
+    }
+    OnActivityEntersForeground { foreground = true }
+    OnActivityEntersBackground { foreground = false }
+
+    // ---- dictation -------------------------------------------------------------
+    Function("insertText") { text: String -> ControlService.instance?.insertText(text) ?: false }
+    Function("eraseText") { chars: Int -> ControlService.instance?.eraseText(chars) ?: false }
+    Function("dictateKey") { keys: String -> ControlService.instance?.dictateKey(keys) ?: false }
+    Function("takeDictateRequest") { ControlService.takeDictateRequest() }
 
     // ---- voice ---------------------------------------------------------------
     Function("startMic") { mic.start() }
@@ -104,6 +129,7 @@ class BuddyControlModule : Module() {
       if (autoPip && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enterPip()
     }
     OnDestroy {
+      ControlService.onButton = null
       mic.stop()
       speaker.release()
     }
