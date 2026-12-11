@@ -147,18 +147,34 @@ export function useBuddy(conn: Connection | null) {
   }, [status, api]);
 
   // ---- actions ------------------------------------------------------
+  // Answers go over HTTP first because HTTP answers back: a phone that just
+  // switched networks can have a socket that looks open but delivers nothing,
+  // and a tap sent into it would vanish along with the card. The card only
+  // leaves the screen once the server has the answer.
+  const deciding = useRef(new Set<string>());
   const decide = useCallback(
     async (approvalId: string, approved: boolean) => {
-      setApprovals((a) => a.filter((x) => x.approval_id !== approvalId));
-      const ws = wsRef.current;
-      if (ws && ws.readyState === 1) {
-        ws.send(JSON.stringify({ type: 'APPROVAL_DECISION', approval_id: approvalId, approved }));
-        return;
-      }
+      if (deciding.current.has(approvalId)) return; // double tap
+      deciding.current.add(approvalId);
+      const drop = () => setApprovals((a) => a.filter((x) => x.approval_id !== approvalId));
       try {
-        await api('/approve', { method: 'POST', body: JSON.stringify({ approval_id: approvalId, approved }), timeoutMs: 10_000 });
+        await api('/approve', { method: 'POST', body: JSON.stringify({ approval_id: approvalId, approved }), timeoutMs: 8000 });
+        drop();
       } catch (e: any) {
-        say('system', `Couldn't send your answer: ${e.message}`);
+        if (e instanceof ApiError && e.status === 404) {
+          drop();
+          say('system', 'That card had already been answered or had expired.');
+          return;
+        }
+        const ws = wsRef.current;
+        if (ws && ws.readyState === 1) {
+          // The card stays until APPROVAL_RESOLVED confirms the server got it.
+          ws.send(JSON.stringify({ type: 'APPROVAL_DECISION', approval_id: approvalId, approved }));
+          return;
+        }
+        say('system', `Couldn't send your answer (${e.message}). The card is still here, so try again.`);
+      } finally {
+        deciding.current.delete(approvalId);
       }
     },
     [api, say],

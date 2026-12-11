@@ -13,6 +13,10 @@ export function useVoice() {
   const [level, setLevel] = useState(0); // 0..1, live mic loudness
   const onDone = useRef<Done | null>(null);
   const finalText = useRef('');
+  // What should happen once the current line has been spoken (in a voice
+  // session: start listening again), and which utterance is the current one.
+  const afterSpeech = useRef<(() => void) | null>(null);
+  const utterance = useRef(0);
 
   useEffect(() => {
     try {
@@ -49,6 +53,7 @@ export function useVoice() {
   const listen = useCallback(async (done: Done) => {
     const perm = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
     if (!perm.granted) return false;
+    afterSpeech.current = null;
     Speech.stop();
     onDone.current = done;
     finalText.current = '';
@@ -69,6 +74,11 @@ export function useVoice() {
   }, []);
 
   const speak = useCallback((text: string, after?: () => void) => {
+    // A new line can cut in on an old one (an approval notice arriving while a
+    // reply is being read out). Whatever was due after the old line still
+    // happens, after the new one, so a voice session doesn't stall.
+    afterSpeech.current = after ?? afterSpeech.current;
+    const id = ++utterance.current;
     Speech.stop();
     // Strip markdown and code; nobody wants backticks read out.
     const clean = text
@@ -77,13 +87,25 @@ export function useVoice() {
       .slice(0, 3000);
     setSpeaking(true);
     const finish = () => {
+      if (id !== utterance.current) return; // a newer line took over
       setSpeaking(false);
-      after?.();
+      const next = afterSpeech.current;
+      afterSpeech.current = null;
+      next?.();
     };
-    Speech.speak(clean, { rate: 1.0, onDone: finish, onStopped: () => setSpeaking(false), onError: () => setSpeaking(false) });
+    Speech.speak(clean, {
+      rate: 1.0,
+      onDone: finish,
+      onError: finish, // a TTS hiccup shouldn't end the conversation
+      onStopped: () => {
+        if (id === utterance.current) setSpeaking(false);
+      },
+    });
   }, []);
 
   const hush = useCallback(() => {
+    afterSpeech.current = null;
+    utterance.current++;
     Speech.stop();
     setSpeaking(false);
   }, []);

@@ -7,6 +7,7 @@ import ipaddress
 import logging
 import os
 import uuid
+from collections import OrderedDict
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +15,7 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from pydantic_ai.capabilities import WebSearch
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
 
@@ -29,6 +30,7 @@ log = logging.getLogger("buddy")
 
 AUTH_TIMEOUT = 10
 HISTORY_LIMIT = 60
+MAX_SESSIONS = 50
 
 # Tailscale's address ranges plus loopback. Anything else is turned away even
 # with the right key, unless you add it to BUDDY_TRUSTED_NETWORKS (comma-separated CIDRs,
@@ -71,7 +73,7 @@ class ChatRequest(BaseModel):
 
 class ApprovalDecision(BaseModel):
     approval_id: str
-    approved: bool
+    approved: StrictBool  # JSON true/false only; "yes", 1 or "true" are refused
 
 
 class AuthMessage(BaseModel):
@@ -94,7 +96,9 @@ def create_app(
     audit = AuditLog(data_dir / "audit.sqlite3")
     hub = Hub(audit)
     google = workspace or Workspace(data_dir / "google_token.json")
-    sessions: dict[str, Session] = {}
+    sessions: OrderedDict[str, Session] = OrderedDict()
+    code_dir = str(Path(__file__).resolve().parent.parent)
+    protected = (str(data_dir.resolve()), code_dir)
     mcp_live: list = []
 
     if toolsets is None:
@@ -182,12 +186,19 @@ def create_app(
             raise HTTPException(400, str(e))
         session_id = req.session_id or uuid.uuid4().hex
         session = sessions.setdefault(session_id, Session())
+        sessions.move_to_end(session_id)
+        while len(sessions) > MAX_SESSIONS:  # forget the oldest idle conversation
+            oldest = next((k for k, v in sessions.items() if not v.lock.locked() and k != session_id), None)
+            if oldest is None:
+                break
+            sessions.pop(oldest)
         deps = BuddyDeps(
             hub=hub,
             settings=settings,
             source_device=req.source_device,
             source_name=req.device_name or req.source_device,
             workspace=google,
+            protected_paths=protected,
         )
         caps = [WebSearch()] if settings.web_search else None
         async with session.lock:
@@ -259,16 +270,19 @@ def create_app(
         })
         try:
             while True:
-                msg = await ws.receive_json()
+                try:
+                    msg = await ws.receive_json()
+                except (ValueError, KeyError):  # not JSON, or a binary frame: ignore it, keep the line open
+                    continue
                 kind = msg.get("type") if isinstance(msg, dict) else None
                 if kind == "APPROVAL_DECISION":
-                    await hub.resolve(str(msg.get("approval_id")), bool(msg.get("approved")),
+                    await hub.resolve(str(msg.get("approval_id")), msg.get("approved") is True,
                                       by=f"{client.name} ({client.device})")
                 elif kind == "DEVICE_ACTION_RESULT":
                     hub.action_result(str(msg.get("action_id")), {
-                        "ok": bool(msg.get("ok")),
+                        "ok": msg.get("ok") is True,
                         "detail": str(msg.get("detail", ""))[:2000],
-                    })
+                    }, sender=client)
                 elif kind == "PING":
                     await ws.send_json({"type": "PONG"})
         except (WebSocketDisconnect, RuntimeError):

@@ -36,6 +36,11 @@ export async function runAction(msg: DeviceActionMessage): Promise<ActionResult>
       IntentLauncher.openApplication(p.app);
       return { ok: true, detail: `Opened ${p.app}` };
     case 'OPEN_URL':
+      // The server already checks this. Checking again here means a bad
+      // message can't hand the phone an intent:// or file:// link.
+      if (typeof p.url !== 'string' || !/^https?:\/\//i.test(p.url)) {
+        return { ok: false, detail: 'Only http(s) links can be opened' };
+      }
       await Linking.openURL(p.url);
       return { ok: true, detail: `Opened ${p.url}` };
     default:

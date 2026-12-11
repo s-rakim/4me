@@ -23,7 +23,7 @@ export function requestAttention(): void {
 export async function runAction(msg: DeviceActionMessage): Promise<ActionResult> {
   const invoke = tauriInvoke();
   if (!invoke) {
-    if (msg.action === 'OPEN_URL') {
+    if (msg.action === 'OPEN_URL' && /^https?:\/\//i.test(String(msg.parameters.url))) {
       window.open(msg.parameters.url, '_blank', 'noopener');
       return { ok: true, detail: `Opened ${msg.parameters.url}` };
     }

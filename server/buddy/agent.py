@@ -20,6 +20,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
 from .hub import Decision, DeviceKind, Hub, Risk
+from .risk import at_least, path_floor, reveal_hidden, shell_floor
 from .settings import Settings
 from .workspace import Workspace
 
@@ -69,6 +70,8 @@ class BuddyDeps:
     source_device: DeviceKind
     source_name: str
     workspace: Workspace | None = None
+    # Buddy's own code and data folders: writing there changes what Buddy can do.
+    protected_paths: tuple[str, ...] = ()
 
 
 # ---- device action payloads -----------------------------------------------
@@ -134,10 +137,16 @@ def _now() -> str:
 async def gate(deps: BuddyDeps, action_type: str, summary: str, payload: str, risk: Risk) -> Decision:
     """The approval gate. Every tool, MCP tools included, goes through it, and
     nothing runs without a person tapping Approve."""
+    shown, hidden = reveal_hidden(payload)
+    summary, hidden_in_summary = reveal_hidden(summary)
+    if hidden or hidden_in_summary:
+        # What you'd see wouldn't be what runs. Show the characters and make it a hold.
+        shown = "!! Contains hidden or control characters, shown as ⟦U+…⟧\n" + shown
+        risk = "high"
     return await deps.hub.request_approval(
         action_type=action_type,
         summary=summary,
-        payload=payload,
+        payload=shown,
         risk=risk,
         requested_from=f"{deps.source_name} ({deps.source_device})",
         timeout=deps.settings.approval_timeout_seconds,
@@ -159,7 +168,7 @@ async def run_shell(
         risk_level: low (read-only), medium (reversible change) or high (destructive or security-related).
     """
     deps = ctx.deps
-    decision = await gate(deps, "SHELL", explanation, command, risk_level)
+    decision = await gate(deps, "SHELL", explanation, command, at_least(risk_level, shell_floor(command)))
     if decision is not Decision.APPROVED:
         return denial_message(decision)
     return await _execute(command, deps.settings.shell_timeout_seconds)
@@ -259,11 +268,15 @@ async def write_file(ctx: RunContext[BuddyDeps], path: str, content: str, explan
             before.splitlines(), content.splitlines(), str(target), str(target), lineterm=""))
     shown = "\n".join(notes + [body])
 
-    decision = await gate(ctx.deps, "WRITE_FILE", explanation, shown, risk_level)
+    risk = at_least(risk_level, max(path_floor(str(asked), ctx.deps.protected_paths),
+                                    path_floor(str(target), ctx.deps.protected_paths), key=["low", "medium", "high"].index))
+    decision = await gate(ctx.deps, "WRITE_FILE", explanation, shown, risk)
     if decision is not Decision.APPROVED:
         return denial_message(decision)
-    # The user approved a diff against what was there a moment ago. If the file
-    # moved on while they were deciding, that diff is no longer what they'd get.
+    # The user approved a diff against what was there a moment ago, at that
+    # path. If either moved on while they were deciding, it's not what they'd get.
+    if asked.resolve() != target:
+        return "The path now leads somewhere else (a link or folder changed), so nothing was written. Look again and re-propose."
     now = await asyncio.to_thread(_read_text, target)
     if _digest(now) != _digest(before):
         return "The file changed while the approval was pending, so nothing was written. Look again and re-propose."
@@ -310,6 +323,8 @@ async def device_action(
 
     risk: Risk = "low"
     label = f"DEVICE:{action}@{target}"
+    if action == "OPEN_APP" and target != "android":
+        risk = "medium"  # on a desktop this can start any program or file
     if action == "RUN_LOCAL_TASK":
         risk = "high" if params["admin"] else "medium"
         label += " (admin)" if params["admin"] else ""
