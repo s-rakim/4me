@@ -80,6 +80,27 @@ async fn run_device_action(app: AppHandle, action: String, parameters: Value) ->
             }
             None => ActionResult::err("No command given"),
         },
+        "SEND_MESSAGE" => {
+            let to = param(&parameters, "to").unwrap_or("");
+            let text = param(&parameters, "text").unwrap_or("");
+            let url = match param(&parameters, "app") {
+                Some("whatsapp") => {
+                    let digits: String = to.chars().filter(char::is_ascii_digit).collect();
+                    format!("https://wa.me/{digits}?text={}", encode_url(text))
+                }
+                Some("email") if to.chars().all(|c| c.is_ascii_alphanumeric() || "@.+-_".contains(c)) => format!(
+                    "mailto:{to}?subject={}&body={}",
+                    encode_url(param(&parameters, "subject").unwrap_or("")),
+                    encode_url(text)
+                ),
+                Some("email") => return ActionResult::err("That doesn't look like an email address"),
+                _ => return ActionResult::err("On a desktop I can start WhatsApp messages and emails"),
+            };
+            match app.opener().open_url(&url, None::<&str>) {
+                Ok(()) => ActionResult::ok("Opened with the message filled in. Press Send to send it."),
+                Err(e) => ActionResult::err(format!("Couldn't open it: {e}")),
+            }
+        }
         "SCREEN" => {
             // Buddy's own windows would be in the way of the screenshot and
             // the clicks, so they step aside while the steps run.
@@ -125,10 +146,36 @@ fn mic_stop() {
     mic::stop();
 }
 
+/// The app is reading something out: keep the mic shut so Buddy can't hear itself.
+#[tauri::command]
+fn mic_mute(on: bool) {
+    mic::set_muted(on);
+}
+
+/// Play a chunk of Buddy's live voice. Returns ms of audio still queued.
+#[tauri::command]
+fn play_audio(pcm: String, rate: u32) -> Result<u32, String> {
+    mic::play(&pcm, rate)
+}
+
+#[tauri::command]
+fn flush_audio() {
+    mic::flush();
+}
+
 /// The floating orb was clicked: bring the full window back.
 #[tauri::command]
 fn show_main(app: AppHandle) {
     request_attention(app);
+}
+
+fn encode_url(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Launch an app by name ("spotify", "code", "notepad") or full path.
@@ -381,7 +428,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![run_device_action, request_attention, mic_start, mic_stop, show_main])
+        .invoke_handler(tauri::generate_handler![run_device_action, request_attention, mic_start, mic_stop, mic_mute, play_audio, flush_audio, show_main])
         .setup(move |app| {
             // Ctrl+Shift+Space shows or hides Buddy from anywhere.
             if let Err(e) = app.global_shortcut().register(hotkey) {

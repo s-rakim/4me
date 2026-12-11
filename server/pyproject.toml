@@ -13,6 +13,11 @@ dependencies = [
     "websockets>=17.4",
 ]
 
+[project.optional-dependencies]
+# Runs the speech model for "Buddy" wake-ups on this machine. Not needed if
+# you give Buddy a Hugging Face API key (then it runs on Hugging Face).
+voice = ["faster-whisper>=1.2.1"]
+
 [project.scripts]
 buddy-server = "buddy.__main__:main"
 

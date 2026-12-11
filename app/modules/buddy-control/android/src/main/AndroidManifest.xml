@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- Screen control. Off until you switch it on in Settings > Accessibility,
+         and only the system can bind to it. -->
+    <service
+      android:name="dev.buddy.control.ControlService"
+      android:exported="true"
+      android:label="@string/buddy_control_label"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data
+        android:name="android.accessibilityservice"
+        android:resource="@xml/buddy_control_service" />
+    </service>
+  </application>
+</manifest>

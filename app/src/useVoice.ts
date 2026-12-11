@@ -17,6 +17,12 @@ export function useVoice() {
   // session: start listening again), and which utterance is the current one.
   const afterSpeech = useRef<(() => void) | null>(null);
   const utterance = useRef(0);
+  // The same as `speaking`, readable from audio callbacks without re-rendering.
+  const speakingRef = useRef(false);
+  const setSpeakingNow = (v: boolean) => {
+    speakingRef.current = v;
+    setSpeaking(v);
+  };
 
   useEffect(() => {
     try {
@@ -85,10 +91,10 @@ export function useVoice() {
       .replace(/```[\s\S]*?```/g, ' (the code is on screen) ')
       .replace(/[`*_#>|]/g, '')
       .slice(0, 3000);
-    setSpeaking(true);
+    setSpeakingNow(true);
     const finish = () => {
       if (id !== utterance.current) return; // a newer line took over
-      setSpeaking(false);
+      setSpeakingNow(false);
       const next = afterSpeech.current;
       afterSpeech.current = null;
       next?.();
@@ -98,7 +104,7 @@ export function useVoice() {
       onDone: finish,
       onError: finish, // a TTS hiccup shouldn't end the conversation
       onStopped: () => {
-        if (id === utterance.current) setSpeaking(false);
+        if (id === utterance.current) setSpeakingNow(false);
       },
     });
   }, []);
@@ -107,8 +113,8 @@ export function useVoice() {
     afterSpeech.current = null;
     utterance.current++;
     Speech.stop();
-    setSpeaking(false);
+    setSpeakingNow(false);
   }, []);
 
-  return { available, listening, speaking, partial, level, listen, stopListening, speak, hush };
+  return { available, listening, speaking, speakingRef, partial, level, listen, stopListening, speak, hush };
 }

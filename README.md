@@ -3,8 +3,9 @@
 A private assistant that lives on my Linux home server. I talk to it from my Android phone or my
 Windows/Linux desktop over Tailscale. It has root on the server, so it can do anything there (Docker,
 systemd, packages, files, scripts), and it can set alarms, open apps and run admin tasks on my devices,
-read my calendar and inbox, and use any MCP server I plug in. It never does any of that, not even a
-look-up, without me tapping **Approve**.
+read my calendar and inbox, start messages and calls, see and drive the screen on my phone and PCs, and
+use any MCP server I plug in. Say "Buddy" and it wakes up. It never does any of that, not even a
+look-up, without me approving it, by tap or by voice.
 
 ```
  phone (Android) ─┐                                   ┌─ run_shell / write_file (root)
@@ -18,7 +19,8 @@ look-up, without me tapping **Approve**.
 |---|---|
 | `server/` | The brain: FastAPI + Pydantic AI, approval gate, audit log. [server/README.md](server/README.md) |
 | `app/` | The UI, one React Native (Expo) codebase. Builds the Android APK and the web bundle the desktop app wraps. |
-| `desktop/` | Tauri shell: tray icon, Ctrl+Shift+Space hotkey, runs approved local tasks. |
+| `desktop/` | Tauri shell in Rust: tray icon, floating orb, Ctrl+Shift+Space hotkey, mic and speaker, screen control, approved local tasks. |
+| `app/modules/buddy-control/` | Android native module (Kotlin): mic and speaker, screen control, picture-in-picture, messages and calls. |
 | `releases/` | Ready-built Android APK and desktop apps. |
 
 ## Getting it running
@@ -32,6 +34,10 @@ look-up, without me tapping **Approve**.
 3. **Desktop.** Run `releases/Buddy.exe` on Windows (needs the WebView2 runtime, which Windows 10/11 has),
    or install `releases/buddy-desktop_amd64.deb` on Linux. Same settings as the phone.
 
+4. **Voice (optional).** In Settings > Voice, put a Hugging Face speech model id (for example
+   `openai/whisper-large-v3-turbo`) and a Hugging Face API key, then switch on **Wake on "buddy"** on each
+   device. For real two-way talk, switch on **Live voice**; it uses the Gemini key.
+
 ## How approval works
 
 Buddy pauses mid-thought and sends a card to every connected device. The card shows the exact command
@@ -43,15 +49,36 @@ There's no off switch. Every action goes through this, reads included, and the s
 locked on. File edits come up as a diff, and if the file changes while the card is waiting, nothing is
 written. Desktop admin tasks get a second prompt from the OS itself (UAC or polkit).
 
+You can also answer out loud. While you're talking to Buddy, or it's out of sight and listening for its
+name, it reads the card out and gives you a code: say "approve" and the code, or "deny". Saying no never
+needs the code. Saying yes always does, so the TV, someone talking nearby, or Buddy's own voice coming back
+through the speakers can't approve anything. The mic is shut while the device reads the card out. The
+audit log records whether each answer was a tap, a hold or your voice.
+
 ## The app
 
 - Chat with conversation memory. `/new`, `/voice`, `/stats`, `/settings` and `/help` work in the input.
-- A live voice session: tap the mic, talk, and Buddy answers out loud, then listens again. On Android this
-  uses the phone's own speech recognition. If an approval comes up mid-conversation, Buddy says so.
+- **"Buddy" wake-up.** Devices with it on stream speech (not silence) to your server, where the Hugging
+  Face model turns it into text. Only sentences with the name go anywhere, and the rest are dropped on the
+  spot. "Buddy, what's on my calendar?" works in one go; a bare "Buddy" gives you a few seconds to say the
+  rest. If two devices hear you, only one answers.
+- **Live voice.** With it on, a wake-up (or the mic button) starts a Gemini Live conversation: real
+  back-and-forth, and you can cut in. The live model can only hand your requests to Buddy, so every action
+  still waits for approval. Without it, Buddy's normal brain answers and the device reads the reply out.
+- **The orb.** Buddy shows up as a glassy orb that breathes when it's idle, follows your voice when it's
+  listening and pulses when it talks. On Android it floats picture-in-picture when you leave the app. On
+  desktop, closing the window leaves the orb on screen: click it to come back, drag it anywhere.
+- **Screen control.** Buddy can take a screenshot, then click or tap, type, press keys and scroll. The
+  card shows the screenshot with a numbered dot where each step will land. On desktop, moving the mouse
+  stops it. Screenshots go to your AI provider, and the card says so.
+- **Messages and calls.** On Android, SMS, WhatsApp, email and share open with the message filled in, and
+  calls open the dialer with the number ready. You press Send (or have Buddy press it with screen control,
+  which is another card). Desktops can do WhatsApp and email.
 - CPU, RAM and Docker badges on desktop, pulled from the server every 5 seconds.
 - Android: alarms and timers go straight into the Clock app, apps open by package name, and the
   phone buzzes when a card arrives.
-- Desktop: closing the window keeps Buddy in the tray, and an incoming approval pulls the window forward.
+- Desktop: closing the window keeps Buddy in the tray and the orb, and an incoming approval pulls the
+  window forward (unless you're answering by voice).
 
 ## Building
 
@@ -74,3 +101,13 @@ cd desktop && npx tauri build --runner cargo-xwin --target x86_64-pc-windows-msv
 - The APK is signed with the stock React Native debug key, so it installs and updates fine as a
   sideload but isn't Play Store material.
 - Plain HTTP is allowed in the app because Tailscale already encrypts the traffic.
+- With a Hugging Face API key, every sentence a listening device hears goes to Hugging Face to be checked
+  for the name. Leave the key out and install the local engine (`uv sync --extra voice`) to keep it in the
+  house.
+- **Android screen control** is an accessibility service you turn on yourself: Settings > Accessibility >
+  Buddy screen control. Android 13+ greys it out for sideloaded apps until you open the app's info page,
+  tap ⋮ and pick "Allow restricted settings". Screenshots need Android 11+.
+- **Linux screen control** needs an X11 session ("GNOME on Xorg" and the like). Wayland doesn't let
+  apps read the screen or move the mouse.
+- **Windows screen control** can't click into windows running as admin unless Buddy runs as admin too.
+  That's Windows' own rule.

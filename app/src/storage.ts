@@ -11,9 +11,13 @@ export interface Connection {
   authKey: string;
   deviceName: string;
   speakReplies: boolean;
+  /** This device listens for "Buddy" (only sentences with the name go anywhere). */
+  wake: boolean;
+  /** Android: shrink to the floating orb when you leave the app. */
+  bubble: boolean;
 }
 
-const DEFAULTS: Connection = { serverUrl: '', authKey: '', deviceName: '', speakReplies: false };
+const DEFAULTS: Connection = { serverUrl: '', authKey: '', deviceName: '', speakReplies: false, wake: false, bubble: true };
 
 export async function loadConnection(): Promise<Connection> {
   const raw = await AsyncStorage.getItem('buddy.connection');

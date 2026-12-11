@@ -68,7 +68,8 @@
             "enableShrinkResourcesInReleaseBuilds": true
           }
         }
-      ]
+      ],
+      "./modules/buddy-control/app.plugin.js"
     ]
   }
 }

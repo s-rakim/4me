@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 
 import { deviceKind, requestAttention, runAction } from './actions';
 import { ApiError, apiCall } from './api';
-import type { ApprovalCard, ChatMessage, ServerMessage, ServerSettings, Telemetry } from './protocol';
+import type { ApprovalCard, ChatMessage, ServerMessage, ServerSettings, Telemetry, VoiceMessage, VoiceStatus } from './protocol';
 import type { Connection } from './storage';
 
 export type Status = 'not_set_up' | 'connecting' | 'online' | 'offline' | 'bad_key';
@@ -17,7 +17,12 @@ export function useBuddy(conn: Connection | null) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
   const [busy, setBusy] = useState(false);
+  const [voice, setVoice] = useState<VoiceStatus | null>(null);
   const sessionId = useRef<string | null>(null);
+  // Voice messages go to useTalk; it sets this.
+  const onVoice = useRef<((m: VoiceMessage) => void) | null>(null);
+  // While you're answering cards by voice, a new card doesn't yank the window forward.
+  const answeringByVoice = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
   const retry = useRef({ attempt: 0, timer: null as ReturnType<typeof setTimeout> | null });
 
@@ -66,11 +71,12 @@ export function useBuddy(conn: Connection | null) {
             retry.current.attempt = 0;
             setStatus('online');
             setApprovals(msg.pending);
+            if (msg.voice) setVoice(msg.voice);
             ping = setInterval(() => ws.readyState === 1 && ws.send('{"type":"PING"}'), 25_000);
             break;
           case 'APPROVAL_REQUIRED':
             setApprovals((a) => (a.some((x) => x.approval_id === msg.data.approval_id) ? a : [...a, msg.data]));
-            requestAttention();
+            requestAttention({ show: !answeringByVoice.current });
             break;
           case 'APPROVAL_RESOLVED':
             setApprovals((a) => a.filter((x) => x.approval_id !== msg.approval_id));
@@ -89,6 +95,19 @@ export function useBuddy(conn: Connection | null) {
             }
             break;
           }
+          case 'VOICE_STATE': {
+            const { type: _t, ...status } = msg;
+            setVoice(status);
+            onVoice.current?.(msg);
+            break;
+          }
+          case 'HEARD':
+          case 'LIVE_STATE':
+          case 'LIVE':
+          case 'AUDIO_OUT':
+          case 'AUDIO_FLUSH':
+            onVoice.current?.(msg);
+            break;
         }
       };
 
@@ -153,12 +172,12 @@ export function useBuddy(conn: Connection | null) {
   // leaves the screen once the server has the answer.
   const deciding = useRef(new Set<string>());
   const decide = useCallback(
-    async (approvalId: string, approved: boolean) => {
+    async (approvalId: string, approved: boolean, via?: 'tap' | 'hold' | 'voice') => {
       if (deciding.current.has(approvalId)) return; // double tap
       deciding.current.add(approvalId);
       const drop = () => setApprovals((a) => a.filter((x) => x.approval_id !== approvalId));
       try {
-        await api('/approve', { method: 'POST', body: JSON.stringify({ approval_id: approvalId, approved }), timeoutMs: 8000 });
+        await api('/approve', { method: 'POST', body: JSON.stringify({ approval_id: approvalId, approved, via }), timeoutMs: 8000 });
         drop();
       } catch (e: any) {
         if (e instanceof ApiError && e.status === 404) {
@@ -169,7 +188,7 @@ export function useBuddy(conn: Connection | null) {
         const ws = wsRef.current;
         if (ws && ws.readyState === 1) {
           // The card stays until APPROVAL_RESOLVED confirms the server got it.
-          ws.send(JSON.stringify({ type: 'APPROVAL_DECISION', approval_id: approvalId, approved }));
+          ws.send(JSON.stringify({ type: 'APPROVAL_DECISION', approval_id: approvalId, approved, via }));
           return;
         }
         say('system', `Couldn't send your answer (${e.message}). The card is still here, so try again.`);
@@ -221,5 +240,16 @@ export function useBuddy(conn: Connection | null) {
 
   const getSettings = useCallback(() => api<ServerSettings>('/settings', { timeoutMs: 10_000 }), [api]);
 
-  return { status, approvals, messages, telemetry, busy, send, decide, say, newConversation, getSettings };
+  /** Send something over the live connection. False if it's down. */
+  const wsSend = useCallback((msg: object) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== 1) return false;
+    ws.send(JSON.stringify(msg));
+    return true;
+  }, []);
+
+  return {
+    status, approvals, messages, telemetry, busy, voice, send, decide, say, newConversation, getSettings,
+    wsSend, onVoice, answeringByVoice,
+  };
 }

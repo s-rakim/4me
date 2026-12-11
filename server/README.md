@@ -98,12 +98,12 @@ start is logged and left out; the rest of Buddy carries on. `GET /telemetry` lis
 |---|---|---|
 | GET | `/health` | No key needed. |
 | GET | `/settings` | Model, toggles, which keys are set. `hitl_mandatory` is always `true`. |
-| POST | `/settings` | Any of `provider_model`, `gemini_api_key`, `openai_api_key`, `anthropic_api_key`, `web_search`, `approval_timeout_seconds`, `shell_timeout_seconds`. Omitted = unchanged, `""` clears a key. |
+| POST | `/settings` | Any of `provider_model`, `gemini_api_key`, `openai_api_key`, `anthropic_api_key`, `huggingface_api_key`, `web_search`, `approval_timeout_seconds`, `shell_timeout_seconds`, `voice_model`, `wake_word`, `voice_live`, `voice_live_model`, `voice_name`. Omitted = unchanged, `""` clears a key (or turns hearing off for `voice_model`). |
 | POST | `/chat` | `{message, source_device: android\|windows\|linux, device_name?, session_id?}` → `{reply, session_id}`. Reuse `session_id` to keep context. Blocks while an approval is pending. |
 | POST | `/chat/reset?session_id=` | Forget a conversation. |
 | GET | `/approvals` | Cards still waiting. |
-| POST | `/approve` | `{approval_id, approved}` |
-| GET | `/telemetry` | `{cpu, ram, disk, uptime_seconds, docker_running, docker_total, devices, google_connected, pending_approvals, mcp_servers}` |
+| POST | `/approve` | `{approval_id, approved, via?: tap\|hold\|voice}`. `approved` must be JSON `true`/`false`. |
+| GET | `/telemetry` | `{cpu, ram, disk, uptime_seconds, docker_running, docker_total, devices, google_connected, pending_approvals, mcp_servers, voice}` |
 | GET | `/devices` | Connected apps. |
 | GET | `/audit?limit=100` | Recent audit entries. |
 
@@ -117,18 +117,53 @@ Client sends first, within 10 s:
 
 | Direction | Message |
 |---|---|
-| server → | `AUTH_OK {client_id, pending: [card…]}` (or close code 4401) |
-| server → | `APPROVAL_REQUIRED {data: {approval_id, action_type, summary, command_or_payload, risk_level, requested_from, expires_at}}` |
+| server → | `AUTH_OK {client_id, pending: [card…], voice}` (or close code 4401) |
+| server → | `APPROVAL_REQUIRED {data: {approval_id, action_type, summary, command_or_payload, risk_level, requested_from, expires_at, visual?}}` |
 | server → | `APPROVAL_RESOLVED {approval_id, approved, by?, reason?}` (dismiss the card) |
 | server → | `EXECUTE_DEVICE_ACTION {action_id, target_device, action, parameters}` |
-| → server | `APPROVAL_DECISION {approval_id, approved}` |
-| → server | `DEVICE_ACTION_RESULT {action_id, ok, detail}` |
+| → server | `APPROVAL_DECISION {approval_id, approved, via?}` |
+| → server | `DEVICE_ACTION_RESULT {action_id, ok, detail, image?, width?, height?, screen_w?, screen_h?}` |
+| → server | `EARS {on, open}`: listen for the name; `open` sends back everything heard (mid-conversation, or waiting on a spoken yes/no) |
+| → server | `AUDIO {pcm}` (base64 16 kHz mono 16-bit, speech only) and `AUDIO_END` |
+| → server | `LIVE_START {text?}` / `LIVE_STOP` |
+| server → | `VOICE_STATE {state, model, hosted, wake_word, error, live, live_model, live_ready}` |
+| server → | `HEARD {text, wake, live?}`: a sentence for Buddy (`wake`: it had the name in it) |
+| server → | `LIVE_STATE {state: listening\|thinking\|speaking\|ended, error?}`, `LIVE {from, text}`, `AUDIO_OUT {pcm, rate}`, `AUDIO_FLUSH` |
 | ↔ | `PING` / `PONG` |
 
-Device actions: `SET_ALARM {hour, minute, label}`, `SET_TIMER {seconds, label}` (Android),
-`OPEN_APP {app}`, `OPEN_URL {url}`, `RUN_LOCAL_TASK {command, admin}` (desktop). With `admin: true` the
-desktop asks for elevation itself (UAC on Windows, polkit on Linux), so it's approved twice: once in Buddy,
-once by the OS.
+Device actions: `SET_ALARM {hour, minute, label}`, `SET_TIMER {seconds, label}`, `CALL {number}`
+(Android), `OPEN_APP {app}`, `OPEN_URL {url}`, `SEND_MESSAGE {app: sms|whatsapp|email|share, to, text,
+subject?, package?}`, `SCREEN {steps, space, screen, max_width}`, `RUN_LOCAL_TASK {command, admin}`
+(desktop). With `admin: true` the desktop asks for elevation itself (UAC on Windows, polkit on Linux), so
+it's approved twice: once in Buddy, once by the OS.
+
+## Voice
+
+Devices stream speech to `/ws` (the apps gate it, so silence never leaves the device). `buddy/ears.py` cuts
+it into sentences, turns each one into text with the model in `voice_model`, and checks it for the wake
+word. Sentences without it are dropped and never logged.
+
+- `huggingface_api_key` set: the model runs on Hugging Face's hosted inference
+  (`router.huggingface.co/hf-inference/models/<id>`). Put an `https://` URL in `voice_model` to use your
+  own Inference Endpoint instead.
+- No key: it runs here. `uv sync --extra voice` installs faster-whisper, which takes Whisper models in its
+  format (`Systran/faster-whisper-small`, or just `small.en`). Any other Hugging Face speech-recognition
+  model works through transformers if you install that.
+
+With `voice_live` on and a Gemini key, the name starts a Gemini Live conversation (`buddy/live.py`,
+default model `gemini-3.1-flash-live-preview`). The live model has two tools: `ask_buddy`, which runs the
+request through the normal agent and its approval gate, and `end_conversation`. It can't approve
+anything. What you say is sent back to the device as `HEARD {live: true}` so spoken answers to cards work
+mid-conversation.
+
+## Screen control
+
+The `screen` tool shows up when a device is online. With no steps it takes a screenshot (low risk); with
+steps it clicks/taps, types, presses keys and scrolls, then sends a screenshot back (medium at least). The
+card lists every step and, once Buddy has looked, shows the screenshot with a numbered mark where each
+click lands. Coordinates are in the last screenshot's pixels and the device maps them to the real screen,
+refusing if the screen changed size. Typed text gets the same hidden-character check as commands. Only the
+last two screenshots stay in a conversation's history, and the audit log notes them without storing them.
 
 ## Gmail and Google Calendar
 

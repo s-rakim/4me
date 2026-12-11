@@ -435,3 +435,28 @@ async def test_live_cut_in_flushes_playback_and_goodbye_hangs_up():
     await talk._listen(session, types)
     assert {"type": "AUDIO_FLUSH"} in sent
     assert talk.ending and talk.task.cancelled() or talk.task.cancelling()
+
+
+async def test_live_passes_on_what_you_said_while_buddy_waits_on_an_approval():
+    # The model stays quiet while ask_buddy is waiting for a card, so the end
+    # of your sentence has to be noticed from the pause.
+    from google.genai import types
+
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+
+    class Quiet(FakeSession):
+        async def receive(self):
+            if not self.turns:
+                return
+            for m in self.turns.pop(0):
+                yield m
+            await asyncio.sleep(1.5)
+
+    session = Quiet([[msg(input_transcription=SimpleNamespace(text="approve 47"))]])
+    talk = LiveTalk(api_key="k", model="m", voice=None, send=send, ask=None)
+    await talk._listen(session, types)
+    await asyncio.sleep(0.05)
+    assert {"type": "HEARD", "text": "approve 47", "wake": False, "live": True} in sent

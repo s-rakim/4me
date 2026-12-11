@@ -161,8 +161,26 @@ class LiveTalk:
                 continue
             await session.send_realtime_input(audio=types.Blob(data=pcm, mime_type="audio/pcm;rate=16000"))
 
+    async def _heard(self, heard: list[str]) -> None:
+        text = "".join(heard).strip()
+        heard.clear()
+        if text:
+            # Shown in the chat, and checked by the device for a spoken
+            # answer to an approval card.
+            await self._say({"type": "LIVE", "from": "me", "text": text})
+            await self._say({"type": "HEARD", "text": text, "wake": False, "live": True})
+
     async def _listen(self, session, types) -> None:
         heard, said = [], []
+        pause: asyncio.TimerHandle | None = None
+        loop = asyncio.get_running_loop()
+
+        def after_pause() -> None:
+            # Nothing new for a moment: you've finished the sentence. This
+            # matters while Buddy waits on an approval, when the model itself
+            # stays quiet and wouldn't otherwise mark the end of your turn.
+            asyncio.ensure_future(self._heard(heard))
+
         while True:
             got = 0
             async for msg in session.receive():
@@ -179,6 +197,9 @@ class LiveTalk:
                     await self._say({"type": "AUDIO_FLUSH"})
                 if sc.input_transcription and sc.input_transcription.text:
                     heard.append(sc.input_transcription.text)
+                    if pause:
+                        pause.cancel()
+                    pause = loop.call_later(1.2, after_pause)
                 if sc.output_transcription and sc.output_transcription.text:
                     said.append(sc.output_transcription.text)
                 if sc.model_turn:
@@ -188,13 +209,9 @@ class LiveTalk:
                             await self._say({"type": "AUDIO_OUT", "rate": 24000,
                                              "pcm": base64.b64encode(part.inline_data.data).decode()})
                 if heard and (sc.model_turn or sc.turn_complete):
-                    text = "".join(heard).strip()
-                    heard.clear()
-                    if text:
-                        # Shown in the chat, and checked by the device for a
-                        # spoken answer to an approval card.
-                        await self._say({"type": "LIVE", "from": "me", "text": text})
-                        await self._say({"type": "HEARD", "text": text, "wake": False, "live": True})
+                    if pause:
+                        pause.cancel()
+                    await self._heard(heard)
                 if sc.turn_complete:
                     text = "".join(said).strip()
                     said.clear()
