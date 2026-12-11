@@ -42,7 +42,15 @@ The service keeps its data in `/var/lib/buddy`, so get the key with
   from the app or the API. No connected device means an instant refusal, and silence for
   `approval_timeout_seconds` (default 5 min) counts as no.
 - **What you approve is what runs.** Commands are shown verbatim. File writes are shown as a diff, and if the
-  file changes while the card is waiting, nothing is written and Buddy has to ask again.
+  file (or where its path leads) changes while the card is waiting, nothing is written and Buddy has to ask
+  again. Hidden characters that could make a command read differently from how it runs (right-to-left
+  overrides, zero-width spaces, terminal escapes) are shown as `⟦U+202E⟧` and the like, and the card becomes
+  a press-and-hold.
+- **The model doesn't get the last word on risk.** It rates its own calls, but `buddy/risk.py` sets floors it
+  can't go under: `rm -rf`, `curl … | sh`, stopping `tailscaled` or `sshd`, user and firewall changes, and
+  writes to `/etc/ssh`, `sudoers`, `authorized_keys`, systemd units or Buddy's own folders are always high,
+  so they always need the hold. Floors only raise a rating.
+- **Only a real yes counts.** An approval has to be JSON `true`. Anything else is a no.
 - **Desktop CORS.** Only the desktop app's own origins (`tauri://localhost`, `http(s)://tauri.localhost`) may call
   the API from a web view. Add more with `BUDDY_CORS_ORIGINS`.
 - **Provider keys never leave the server.** The settings endpoint only reports whether each is set and its last 4 characters.
