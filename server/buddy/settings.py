@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 
 from .config import write_private
 
-PROVIDER_KEYS = ("gemini_api_key", "openai_api_key", "anthropic_api_key")
+PROVIDER_KEYS = ("gemini_api_key", "openai_api_key", "anthropic_api_key", "huggingface_api_key")
+WAKE_WORD = r"^[A-Za-z][A-Za-z' -]{1,29}$"
 
 
 class Settings(BaseModel):
@@ -20,6 +21,15 @@ class Settings(BaseModel):
     web_search: bool = False
     approval_timeout_seconds: int = Field(default=300, ge=15, le=3600)
     shell_timeout_seconds: int = Field(default=120, ge=5, le=3600)
+    # Hearing "Buddy": a speech-recognition model from Hugging Face. With the
+    # key it runs on Hugging Face; without it, on this server.
+    huggingface_api_key: str | None = None
+    voice_model: str | None = Field(default=None, max_length=300)
+    wake_word: str = Field(default="buddy", pattern=WAKE_WORD)
+    # Talking back: a Gemini Live conversation (uses the Gemini key).
+    voice_live: bool = False
+    voice_live_model: str = Field(default="gemini-3.1-flash-live-preview", max_length=120)
+    voice_name: str | None = Field(default=None, max_length=40)
 
     def public_view(self) -> dict:
         """What the apps get back: keys are never sent out, only whether they're set."""
@@ -44,6 +54,12 @@ class SettingsUpdate(BaseModel):
     web_search: bool | None = None
     approval_timeout_seconds: int | None = Field(default=None, ge=15, le=3600)
     shell_timeout_seconds: int | None = Field(default=None, ge=5, le=3600)
+    huggingface_api_key: str | None = None
+    voice_model: str | None = Field(default=None, max_length=300)  # "" turns hearing off
+    wake_word: str | None = Field(default=None, pattern=WAKE_WORD)
+    voice_live: bool | None = None
+    voice_live_model: str | None = Field(default=None, min_length=1, max_length=120)
+    voice_name: str | None = Field(default=None, max_length=40)  # "" for the default voice
 
 
 class SettingsStore:
@@ -61,7 +77,7 @@ class SettingsStore:
         for field, value in patch.model_dump(exclude_unset=True).items():
             if value is None:
                 continue
-            if field in PROVIDER_KEYS:
+            if field in PROVIDER_KEYS or field in ("voice_model", "voice_name"):
                 value = value.strip() or None
             data[field] = value
         self.current = Settings.model_validate(data)

@@ -44,6 +44,9 @@ class PendingApproval(BaseModel):
     requested_from: str
     created_at: float
     expires_at: float
+    # Screen control: the screenshot Buddy is aiming at, with numbered marks
+    # where each click will land. Shown on the card, kept out of the audit log.
+    visual: dict | None = None
 
 
 class Decision(str, Enum):
@@ -60,6 +63,8 @@ class Hub:
         self.pending: dict[str, PendingApproval] = {}
         self._approval_futures: dict[str, asyncio.Future[bool]] = {}
         self._action_futures: dict[str, tuple[asyncio.Future[dict], Client]] = {}
+        # The last screenshot from each kind of device: what Buddy aims by.
+        self.screens: dict[str, dict] = {}
 
     # ---- connections -------------------------------------------------
     async def add(self, client: Client) -> None:
@@ -96,6 +101,7 @@ class Hub:
         risk: Risk,
         requested_from: str,
         timeout: float,
+        visual: dict | None = None,
     ) -> Decision:
         approval_id = uuid.uuid4().hex[:12]
         now = time.time()
@@ -108,8 +114,9 @@ class Hub:
             requested_from=requested_from,
             created_at=now,
             expires_at=now + timeout,
+            visual=visual,
         )
-        self.audit.write("approval_requested", approval_id, **item.model_dump())
+        self.audit.write("approval_requested", approval_id, **item.model_dump(exclude={"visual"}))
 
         if not self.clients:
             self.audit.write("approval_result", approval_id, decision=Decision.NO_DEVICE.value)
@@ -190,8 +197,11 @@ class Hub:
                 result = {"ok": None, "error": "sent, but the device didn't report back in time"}
         finally:
             self._action_futures.pop(action_id, None)
+        logged = {k: v for k, v in result.items() if k != "image"}
+        if "image" in result:
+            logged["image"] = f"<jpeg, {len(result['image'] or '') * 3 // 4} bytes>"
         self.audit.write("device_action", action_id, target=target, device=client.name, action=action,
-                         parameters=parameters, result=result)
+                         parameters=parameters, result=logged)
         return result
 
     def action_result(self, action_id: str, result: dict, sender: Client | None = None) -> None:

@@ -1,7 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The Buddy window may only call Buddy's own commands.",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Buddy's two windows (the app and the floating orb) may only call Buddy's own commands.",
+  "windows": [
+    "main",
+    "orb"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging"
+  ]
 }

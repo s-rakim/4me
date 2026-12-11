@@ -1,6 +1,9 @@
 //! Buddy desktop: the shared UI in a native window, plus the few things only a
 //! native app can do (tray, global hotkey, running approved local tasks).
 
+mod mic;
+mod screen;
+
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,21 +16,34 @@ use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
+static ORB_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const TASK_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_OUTPUT: usize = 8_000;
 
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 struct ActionResult {
     ok: bool,
     detail: String,
+    /// SCREEN only: a JPEG of the screen afterwards, base64, and its size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen_w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen_h: Option<u32>,
 }
 
 impl ActionResult {
     fn ok(detail: impl Into<String>) -> Self {
-        Self { ok: true, detail: detail.into() }
+        Self { ok: true, detail: detail.into(), ..Default::default() }
     }
     fn err(detail: impl Into<String>) -> Self {
-        Self { ok: false, detail: detail.into() }
+        Self { ok: false, detail: detail.into(), ..Default::default() }
     }
 }
 
@@ -64,8 +80,55 @@ async fn run_device_action(app: AppHandle, action: String, parameters: Value) ->
             }
             None => ActionResult::err("No command given"),
         },
+        "SCREEN" => {
+            // Buddy's own windows would be in the way of the screenshot and
+            // the clicks, so they step aside while the steps run.
+            let main = app.get_webview_window("main");
+            let orb = app.get_webview_window("orb");
+            if let Some(w) = &main {
+                let _ = w.hide();
+            }
+            if let Some(w) = &orb {
+                let _ = w.hide();
+            }
+            let out = tauri::async_runtime::spawn_blocking(move || {
+                std::thread::sleep(Duration::from_millis(450)); // let them fade out
+                screen::run(&parameters)
+            })
+            .await;
+            show_orb(&app);
+            match out {
+                Ok(o) => ActionResult {
+                    ok: o.ok,
+                    detail: o.detail,
+                    image: o.image,
+                    width: Some(o.width).filter(|w| *w > 0),
+                    height: Some(o.height).filter(|h| *h > 0),
+                    screen_w: Some(o.screen_w).filter(|w| *w > 0),
+                    screen_h: Some(o.screen_h).filter(|h| *h > 0),
+                },
+                Err(e) => ActionResult::err(e.to_string()),
+            }
+        }
         other => ActionResult::err(format!("{other} isn't available on desktop")),
     }
+}
+
+/// Start streaming the microphone to the web view (for "Buddy" wake-ups).
+#[tauri::command]
+fn mic_start(app: AppHandle) -> Result<String, String> {
+    mic::start(app)
+}
+
+#[tauri::command]
+fn mic_stop() {
+    mic::stop();
+}
+
+/// The floating orb was clicked: bring the full window back.
+#[tauri::command]
+fn show_main(app: AppHandle) {
+    request_attention(app);
 }
 
 /// Launch an app by name ("spotify", "code", "notepad") or full path.
@@ -261,6 +324,31 @@ fn request_attention(app: AppHandle) {
         let _ = w.set_focus();
         let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
     }
+    if let Some(o) = app.get_webview_window("orb") {
+        let _ = o.hide();
+    }
+}
+
+/// The main window is out of the way: leave the floating orb in its place, so
+/// Buddy is still one click (or one word) away.
+fn show_orb(app: &AppHandle) {
+    if let Some(o) = app.get_webview_window("orb") {
+        if o.is_visible().unwrap_or(false) {
+            return;
+        }
+        // First time: park it bottom-right of the screen it's on. After that
+        // it stays wherever you dragged it.
+        if let (Ok(Some(m)), Ok(size)) = (o.current_monitor(), o.outer_size()) {
+            if !ORB_PLACED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let area = m.work_area();
+                let x = area.position.x + area.size.width as i32 - size.width as i32 - 28;
+                let y = area.position.y + area.size.height as i32 - size.height as i32 - 28;
+                let _ = o.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+        }
+        let _ = o.show();
+        let _ = o.set_always_on_top(true);
+    }
 }
 
 fn toggle_window(app: &AppHandle) {
@@ -268,10 +356,9 @@ fn toggle_window(app: &AppHandle) {
         let visible = w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false);
         if visible {
             let _ = w.hide();
+            show_orb(app);
         } else {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
+            request_attention(app.clone());
         }
     }
 }
@@ -294,7 +381,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![run_device_action, request_attention])
+        .invoke_handler(tauri::generate_handler![run_device_action, request_attention, mic_start, mic_stop, show_main])
         .setup(move |app| {
             // Ctrl+Shift+Space shows or hides Buddy from anywhere.
             if let Err(e) = app.global_shortcut().register(hotkey) {
@@ -323,10 +410,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window keeps Buddy in the tray so approvals still reach you.
+            // Closing the window keeps Buddy running, as the floating orb and
+            // in the tray, so approvals and "Buddy…" still reach it.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
+                if window.label() == "main" {
+                    show_orb(window.app_handle());
+                }
             }
         })
         .run(tauri::generate_context!())

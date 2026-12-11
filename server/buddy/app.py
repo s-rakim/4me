@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import ipaddress
 import logging
 import os
@@ -17,12 +19,14 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StrictBool
 from pydantic_ai.capabilities import WebSearch
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, UserPromptPart
 
 from . import config, telemetry
 from .agent import BuddyDeps, ModelConfigError, buddy, build_model, load_mcp
 from .audit import AuditLog
+from .ears import Ears, Heard, Listener, Transcribe
 from .hub import Client, DeviceKind, Hub
+from .live import LiveTalk
 from .settings import SettingsStore, SettingsUpdate
 from .workspace import Workspace
 
@@ -31,6 +35,9 @@ log = logging.getLogger("buddy")
 AUTH_TIMEOUT = 10
 HISTORY_LIMIT = 60
 MAX_SESSIONS = 50
+KEEP_SCREENSHOTS = 2  # older ones in a conversation are dropped: they're big and stale
+MAX_AUDIO_CHUNK = 64_000
+MAX_IMAGE = 8_000_000
 
 # Tailscale's address ranges plus loopback. Anything else is turned away even
 # with the right key, unless you add it to BUDDY_TRUSTED_NETWORKS (comma-separated CIDRs,
@@ -64,6 +71,25 @@ def trim_history(messages: list[ModelMessage], limit: int = HISTORY_LIMIT) -> li
     return []
 
 
+def prune_images(messages: list[ModelMessage], keep: int = KEEP_SCREENSHOTS) -> list[ModelMessage]:
+    """Keep only the newest few screenshots in the history sent to the model."""
+    seen = 0
+    for m in reversed(messages):
+        if not isinstance(m, ModelRequest):
+            continue
+        for part in m.parts:
+            if not isinstance(part, UserPromptPart) or isinstance(part.content, str):
+                continue
+            items = list(part.content)
+            for i in range(len(items) - 1, -1, -1):
+                if isinstance(items[i], BinaryContent) and items[i].is_image:
+                    seen += 1
+                    if seen > keep:
+                        items[i] = "[an older screenshot was here]"
+            part.content = items
+    return messages
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20_000)
     source_device: DeviceKind = "android"
@@ -74,6 +100,7 @@ class ChatRequest(BaseModel):
 class ApprovalDecision(BaseModel):
     approval_id: str
     approved: StrictBool  # JSON true/false only; "yes", 1 or "true" are refused
+    via: Literal["tap", "hold", "voice"] | None = None  # how you answered, for the audit log
 
 
 class AuthMessage(BaseModel):
@@ -88,6 +115,8 @@ def create_app(
     auth_key: str | None = None,
     workspace: Workspace | None = None,
     toolsets: list | None = None,
+    transcriber: Transcribe | None = None,
+    live_factory=LiveTalk,
 ) -> FastAPI:
     data_dir = data_dir or config.DATA_DIR
     key = auth_key or config.load_auth_key()[0]
@@ -100,6 +129,9 @@ def create_app(
     code_dir = str(Path(__file__).resolve().parent.parent)
     protected = (str(data_dir.resolve()), code_dir)
     mcp_live: list = []
+    ears = Ears(transcriber)
+    listeners: dict[str, Listener] = {}
+    talks: dict[str, LiveTalk] = {}
 
     if toolsets is None:
         try:
@@ -112,9 +144,23 @@ def create_app(
     def mcp_name(ts) -> str:
         return getattr(getattr(ts, "wrapped", None), "prefix", None) or ts.label
 
+    def voice_status() -> dict:
+        s = store.current
+        return {**ears.status(), "live": s.voice_live, "live_model": s.voice_live_model,
+                "live_ready": bool(s.voice_live and s.gemini_api_key)}
+
+    def configure_voice() -> None:
+        s = store.current
+        ears.configure(s.voice_model, s.huggingface_api_key, s.wake_word)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         audit.write("server_started")
+        loop = asyncio.get_running_loop()
+        # The model loads on a thread; tell every device when it's ready (or not).
+        ears.on_change = lambda: loop.call_soon_threadsafe(
+            lambda: asyncio.ensure_future(hub.broadcast({"type": "VOICE_STATE", **voice_status()})))
+        configure_voice()
         async with AsyncExitStack() as stack:
             # Start each MCP server once and keep it running. One that won't
             # start is left out rather than taking Buddy down with it.
@@ -175,16 +221,17 @@ def create_app(
         except ModelConfigError as e:
             model_ok, model_error = False, str(e)
         audit.write("settings_changed", None, fields=sorted(patch.model_dump(exclude_unset=True)))
+        configure_voice()
+        await hub.broadcast({"type": "VOICE_STATE", **voice_status()})
         return {"status": "saved", "model_ready": model_ok, "model_error": model_error, **new.public_view()}
 
-    @app.post("/chat", dependencies=authed)
-    async def chat(req: ChatRequest):
+    async def run_chat(message: str, device: DeviceKind, name: str, session_id: str | None) -> tuple[str, str]:
         settings = store.current
         try:
             model = build_model(settings)
         except ModelConfigError as e:
             raise HTTPException(400, str(e))
-        session_id = req.session_id or uuid.uuid4().hex
+        session_id = session_id or uuid.uuid4().hex
         session = sessions.setdefault(session_id, Session())
         sessions.move_to_end(session_id)
         while len(sessions) > MAX_SESSIONS:  # forget the oldest idle conversation
@@ -195,8 +242,8 @@ def create_app(
         deps = BuddyDeps(
             hub=hub,
             settings=settings,
-            source_device=req.source_device,
-            source_name=req.device_name or req.source_device,
+            source_device=device,
+            source_name=name or device,
             workspace=google,
             protected_paths=protected,
         )
@@ -204,15 +251,20 @@ def create_app(
         async with session.lock:
             try:
                 result = await buddy.run(
-                    req.message, model=model, deps=deps,
+                    message, model=model, deps=deps,
                     message_history=session.messages or None, capabilities=caps,
                     toolsets=mcp_live or None,
                 )
             except Exception as e:  # provider/network errors: report, don't crash
                 audit.write("chat_error", session_id, error=repr(e))
                 raise HTTPException(502, f"The model call failed: {e}")
-            session.messages = trim_history(result.all_messages())
-        return {"reply": result.output, "session_id": session_id}
+            session.messages = prune_images(trim_history(result.all_messages()))
+        return result.output, session_id
+
+    @app.post("/chat", dependencies=authed)
+    async def chat(req: ChatRequest):
+        reply, session_id = await run_chat(req.message, req.source_device, req.device_name, req.session_id)
+        return {"reply": reply, "session_id": session_id}
 
     @app.post("/chat/reset", dependencies=authed)
     async def reset_chat(session_id: str):
@@ -226,6 +278,8 @@ def create_app(
     @app.post("/approve", dependencies=authed)
     async def approve(decision: ApprovalDecision, request: Request):
         by = f"http:{request.client.host if request.client else '?'}"
+        if decision.via:
+            by += f" by {decision.via}"
         if not await hub.resolve(decision.approval_id, decision.approved, by=by):
             raise HTTPException(404, "That approval has expired or was already answered")
         return {"status": "resolved", "approved": decision.approved}
@@ -233,7 +287,8 @@ def create_app(
     @app.get("/telemetry", dependencies=authed)
     async def get_telemetry():
         return {**await telemetry.snapshot(), "devices": len(hub.clients), "google_connected": google.connected,
-                "pending_approvals": len(hub.pending), "mcp_servers": [mcp_name(t) for t in mcp_live]}
+                "pending_approvals": len(hub.pending), "mcp_servers": [mcp_name(t) for t in mcp_live],
+                "voice": voice_status()}
 
     @app.get("/devices", dependencies=authed)
     async def devices():
@@ -267,7 +322,39 @@ def create_app(
             "type": "AUTH_OK",
             "client_id": client.client_id,
             "pending": [p.model_dump() for p in hub.pending.values()],
+            "voice": voice_status(),
         })
+        cid = client.client_id
+        voice_session = f"voice-{client.device}-{client.name}"[:64]
+
+        async def ask(request: str) -> str:
+            try:
+                reply, _ = await run_chat(request, client.device, client.name, voice_session)
+                return reply
+            except HTTPException as e:
+                return f"Buddy couldn't do that: {e.detail}"
+
+        def start_live(first_text: str | None) -> str | None:
+            s = store.current
+            if not s.voice_live:
+                return "Live voice is turned off in Settings."
+            if not s.gemini_api_key:
+                return "Live voice needs a Gemini API key in Settings."
+            if cid in talks:
+                return None
+            talk = live_factory(api_key=s.gemini_api_key, model=s.voice_live_model, voice=s.voice_name,
+                                send=ws.send_json, ask=ask, on_end=lambda: talks.pop(cid, None))
+            talks[cid] = talk
+            talk.start(first_text)
+            audit.write("voice_live_started", cid, device=client.name)
+            return None
+
+        async def heard(h: Heard) -> None:
+            if h.wake and store.current.voice_live and store.current.gemini_api_key and cid not in talks:
+                start_live(h.text or None)
+                return
+            await ws.send_json({"type": "HEARD", "text": h.text, "wake": h.wake})
+
         try:
             while True:
                 try:
@@ -276,18 +363,56 @@ def create_app(
                     continue
                 kind = msg.get("type") if isinstance(msg, dict) else None
                 if kind == "APPROVAL_DECISION":
+                    via = msg.get("via") if msg.get("via") in ("tap", "hold", "voice") else None
                     await hub.resolve(str(msg.get("approval_id")), msg.get("approved") is True,
-                                      by=f"{client.name} ({client.device})")
+                                      by=f"{client.name} ({client.device})" + (f" by {via}" if via else ""))
                 elif kind == "DEVICE_ACTION_RESULT":
-                    hub.action_result(str(msg.get("action_id")), {
-                        "ok": msg.get("ok") is True,
-                        "detail": str(msg.get("detail", ""))[:2000],
-                    }, sender=client)
+                    result = {"ok": msg.get("ok") is True, "detail": str(msg.get("detail", ""))[:2000]}
+                    image = msg.get("image")
+                    if isinstance(image, str) and 0 < len(image) <= MAX_IMAGE:
+                        result["image"] = image
+                        for k in ("width", "height", "screen_w", "screen_h"):
+                            v = msg.get(k)
+                            result[k] = v if isinstance(v, int) and 0 < v <= 20_000 else 0
+                    hub.action_result(str(msg.get("action_id")), result, sender=client)
+                elif kind == "AUDIO":
+                    try:
+                        pcm = base64.b64decode(str(msg.get("pcm", "")), validate=True)
+                    except (binascii.Error, ValueError):
+                        continue
+                    if not pcm or len(pcm) > MAX_AUDIO_CHUNK:
+                        continue
+                    if cid in talks:
+                        talks[cid].feed(pcm)
+                    elif cid in listeners:
+                        listeners[cid].feed(pcm)
+                elif kind == "AUDIO_END":
+                    if cid in listeners and cid not in talks:
+                        listeners[cid].flush()
+                elif kind == "EARS":
+                    if msg.get("on") is True:
+                        if cid not in listeners:
+                            listeners[cid] = Listener(ears, cid, heard)
+                        listeners[cid].open = msg.get("open") is True
+                    elif cid in listeners:
+                        listeners.pop(cid).close()
+                    await ws.send_json({"type": "VOICE_STATE", **voice_status()})
+                elif kind == "LIVE_START":
+                    text = msg.get("text")
+                    if error := start_live(text.strip()[:2000] if isinstance(text, str) and text.strip() else None):
+                        await ws.send_json({"type": "LIVE_STATE", "state": "ended", "error": error})
+                elif kind == "LIVE_STOP":
+                    if cid in talks:
+                        talks.pop(cid).stop()
                 elif kind == "PING":
                     await ws.send_json({"type": "PONG"})
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:
+            if cid in listeners:
+                listeners.pop(cid).close()
+            if cid in talks:
+                talks.pop(cid).stop()
             hub.remove(client)
 
     return app
